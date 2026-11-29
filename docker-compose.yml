@@ -18,6 +18,12 @@ services:
       - ${ORACLE_CONFIG_DIR}:/app/oracle-wallet:ro
       - ${TRAINING_POOL_DIR:-/srv/liiklus/training_pool}:${TRAINING_POOL_DIR:-/srv/liiklus/training_pool}
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).read()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 20s
     networks:
       - funo_net
 
@@ -32,6 +38,12 @@ services:
     expose:
       - "80"
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 5s
     networks:
       - funo_net
 

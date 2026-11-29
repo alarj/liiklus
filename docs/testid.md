@@ -7,6 +7,8 @@ Dokumendi koostas OpenAI Codex 23. novembril 2026 kasutaja nõudel ja täiendas
 kaameraprofiilide aluskihi kontrollidega ning sama kuupäeva hiljem kaamerate
 live-vaate kavandatud kontrollidega. 27. novembril lisati ka jagatud live-cache'i,
 vaatajapõhise puhvri ja live-kaadri treeningusse saatmise kontrollid.
+28. novembril lisati treeningpiltide allalaadimisnimede, `auto_source` väärtuse
+ja märgendatud pildi allalaadimise kitsas kontroll.
 Testiplaan on teadlikult minimaalne ja vajab enne käivitamist kasutaja
 heakskiitu.
 
@@ -128,6 +130,17 @@ nginx-liidestuse ja avalike HTTP-vastuste kontrollid.
     ainult positiivseid täisarve alates väärtusest `1` ning tõrjub väärtused
     `0`, negatiivsed arvud, kümnendkohad ja eksponentkuju.
 
+15. **Treeningpiltide allalaadimisnimed.** Kontrollida ainult selle muudatuse
+    failinimede abifunktsiooni `auto_source` väärtustega `1`, `0` ja `NULL`,
+    maskitud pildi sisu ning `_mask` failinime, käsitsi üleslaadimise väärtust
+    `0`, live-kaadri väärtust `1`, skeemi ja INSERT-i seost ning UI staatilist lepingut
+    `download_filename`, `_margend` ning tuvastuspiirkonna lüliti kasutamiseks.
+    Paki sisu puhul kontrollida sama arvutatud failinime kasutamist API vastuses
+    ja modalivaates ning seda, et sihtpaki rippmenüü modali ei ava.
+    JavaScripti puhul käivitada ainult süntaksikontroll. Testid kasutavad
+    fake-repository't ega ühendu Oracle'iga. Muid API, inferentsi, failisuuruse,
+    cache'i või rolliõiguste teste selle muudatuse kontrollimiseks ei käivitata.
+
 Automatiseeritud testid katavad punktid 1 ja 2, punktide 3 ja 4 API lepingu
 sünteetilise pildiga ning punkti 5 järeltöötluse ja API lepingu. Staatilised
 UI-testid katavad punkti 6 struktuuri ja päringuparameetrid. Punktid 7–9
@@ -150,6 +163,22 @@ Pärast loa saamist märgitakse iga kontrolli juurde kuupäev, kasutatud sisend,
 tulemus ja võimalik kõrvalekalle. Pärispilte Git-i ega andmebaasi ei lisata.
 
 ## 8. Käivitatud kontrollid
+
+### 28. november 2026 — treeningpiltide allalaadimisnimede esimene sihtkäivitus
+
+- Käivitati ainult kuus punktis 15 kirjeldatud sihttesti ja muudetud
+  JavaScripti süntaksikontroll.
+- JavaScripti süntaksikontroll ning kolm sihttesti läbisid.
+- Kolm testi peatusid testitaristu tõttu enne tootmiskoodi väidete kontrolli:
+  maskitud pildi test taastas `monkeypatch` abil jagatud `app.state` oleku nii,
+  et järgmistes testides puudus `settings`, ning test-image ei sisaldanud
+  skeemi staatiliseks kontrolliks vajalikku `db/` kataloogi.
+- Test parandati kasutama jagatud `app.state` muutmise asemel sihitud
+  funktsioonimock'e ning test-image'i lisati `db/` kataloog. Samad kuus
+  sihttesti käivitati uuesti; tulemus oli `6 passed` (0,86 s).
+- Korduskäivitusel oli üks olemasolev Starlette `TestClient` / `httpx`
+  deprekatsioonihoiatus, mis testi tulemust ei mõjutanud.
+- Oracle'iga ei ühendutud ning püsivaid andmeid ei muudetud.
 
 ### 27. november 2026 — `USER` ja `ADMIN` rolliõigused
 

@@ -281,7 +281,7 @@ class OracleRepository:
                     """
                     INSERT INTO training_images (
                         public_id, candidate_by_user_id, camera_profile_id,
-                        original_filename,
+                        original_filename, auto_source,
                         image_relative_path, label_relative_path,
                         source_media_type, stored_media_type,
                         source_size_bytes, stored_size_bytes,
@@ -290,7 +290,7 @@ class OracleRepository:
                         analysis_json, model_sha256, label_confidence
                     ) VALUES (
                         :public_id, :candidate_by_user_id, :camera_profile_id,
-                        :original_filename,
+                        :original_filename, :auto_source,
                         :image_relative_path, :label_relative_path,
                         :source_media_type, :stored_media_type,
                         :source_size_bytes, :stored_size_bytes,
@@ -330,8 +330,9 @@ class OracleRepository:
             cursor.execute(
                 """
                 SELECT ti.training_image_id, ti.public_id, ti.camera_profile_id,
-                       ti.original_filename,
+                       ti.original_filename, ti.auto_source,
                        ti.image_relative_path,
+                       ti.stored_media_type,
                        ti.reason, ti.tags_json, ti.analysis_json, ti.created,
                        u.display_name AS candidate_by_name,
                        u.email AS candidate_by_email,
@@ -453,6 +454,33 @@ class OracleRepository:
         if row is None:
             raise NotFoundError("Training image not found")
         return row
+
+    def update_training_image_details(
+        self, public_id: str, reason: str | None, tags: list[str]
+    ) -> None:
+        with self._connection() as connection, connection.cursor() as cursor:
+            import oracledb
+
+            cursor.setinputsizes(tags_json=oracledb.DB_TYPE_JSON)
+            cursor.execute(
+                """
+                UPDATE training_images
+                   SET reason = :reason,
+                       tags_json = :tags_json,
+                       last_updated = SYSTIMESTAMP
+                 WHERE public_id = :public_id
+                   AND end_date IS NULL
+                """,
+                {
+                    "public_id": public_id,
+                    "reason": reason,
+                    "tags_json": tags,
+                },
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                raise NotFoundError("Training image not found")
+            connection.commit()
 
     def close_training_image(self, public_id: str) -> dict[str, Any]:
         with self._connection() as connection, connection.cursor() as cursor:
@@ -686,12 +714,42 @@ class OracleRepository:
                 raise NotFoundError("Image is not in the training package")
             connection.commit()
 
+    def remove_all_images_from_package(self, package_public_id: str) -> int:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT training_package_id, first_downloaded_at
+                  FROM training_packages
+                 WHERE public_id = :public_id AND end_date IS NULL
+                   FOR UPDATE
+                """,
+                {"public_id": package_public_id},
+            )
+            package = _row(cursor, cursor.fetchone())
+            if package is None:
+                raise NotFoundError("Training package not found")
+            if package["first_downloaded_at"] is not None:
+                raise ConflictError("Downloaded training package is locked")
+            cursor.execute(
+                """
+                UPDATE training_package_images
+                   SET end_date = SYSDATE, last_updated = SYSTIMESTAMP
+                 WHERE training_package_id = :package_id
+                   AND end_date IS NULL
+                """,
+                {"package_id": package["training_package_id"]},
+            )
+            removed_count = cursor.rowcount
+            connection.commit()
+        return removed_count
+
     def package_export_snapshot(self, public_id: str) -> dict[str, Any]:
         package = self.get_training_package(public_id)
         with self._connection() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
                 SELECT ti.public_id, ti.original_filename,
+                       ti.auto_source, ti.stored_media_type,
                        ti.image_relative_path, ti.label_relative_path,
                        ti.reason, ti.created, ti.end_date,
                        u.display_name AS candidate_by_name,

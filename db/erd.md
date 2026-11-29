@@ -63,6 +63,7 @@ erDiagram
         NUMBER candidate_by_user_id FK
         NUMBER camera_profile_id FK
         VARCHAR2 original_filename
+        NUMBER auto_source
         VARCHAR2 image_relative_path UK
         VARCHAR2 label_relative_path UK
         VARCHAR2 source_media_type
@@ -140,8 +141,18 @@ erDiagram
   võib esineda ainult üks kord.
 - Paketi koosseisu võib muuta kuni esimese allalaadimiseni. Esimene
   allalaadimine väärtustab `first_downloaded_at` ja lukustab koosseisu.
+- Avatud paketist võib sulgeda ühe või kõik aktiivsed pildiseosed; treeningpilte
+  endid see ei sulge ega kustuta.
 - `TRAINING_IMAGES.created` näitab kandidaadiks märkimise aega ning
   `TRAINING_PACKAGE_IMAGES.created` konkreetsesse paketti lisamise aega.
+- `TRAINING_IMAGES.auto_source = 1` tähistab live-kaamerast salvestatud pilti;
+  väärtusi `0` ja `NULL` käsitletakse käsitsi üles laaditud pildina.
+- Treeningpaki ZIP-is kasutavad live-kaamera pilt ja YOLO-märgend sama
+  kandidaadiks märkimise ajatempliga failitüve; käsitsi üles laaditud pilt
+  säilitab algse failitüve.
+- Polügoniga kaameraprofiili korral maskitakse ZIP-i lisatav pilt ekspordi ajal
+  mälus. `TRAINING_IMAGES.image_relative_path` kaudu viidatud kettapilt jääb
+  alati maskimata ja muutmata.
 - Viimane allalaadija ja aeg leitakse `TRAINING_PACKAGE_DOWNLOADS` kõige
   uuemast kirjest.
 - Pilt ja YOLO `.txt` asuvad kettal. Pildi kustutamisel failid eemaldatakse,

@@ -55,6 +55,13 @@ Koostaja: AI (OpenAI Codex), kasutaja juhiste järgi. Käesoleva dokumendi esime
 
 - `git commit` vajab kasutaja iga töökorra jaoks eraldi luba.
 - `git push` vajab kasutaja iga töökorra jaoks eraldi luba.
+- Juurutamine peab olema muudatuse ulatusega võrdeline: UI muudatus uuendab
+  ainult UI teenuse, API muudatus ainult API teenuse ja dokumentatsioonimuudatus
+  ei uuenda ühtegi konteinerit. Mitut teenust tohib uuendada ainult siis, kui
+  muudatus puudutab neid kõiki.
+- Välist nginx'i ei taaskäivitata ega laadita juurutuse tavapärase osana
+  uuesti. Seda tehakse ainult tuvastatud proxy- või nimelahendusprobleemi
+  parandamiseks.
 - Kuna rakendus töötab samas serveris, piisab testimiseks koodi muutmisest ning
   vajaliku konteineri ehitamisest ja taaskäivitamisest; commit'i ega push'i ei
   tohi eeldada juurutuse eeltingimusena.
@@ -64,6 +71,7 @@ Koostaja: AI (OpenAI Codex), kasutaja juhiste järgi. Käesoleva dokumendi esime
 - Teste käivitatakse ainult siis, kui kasutaja või ülesande väline
   vastuvõtukriteerium seda sõnaselgelt nõuab. Teste ei käivitata automaatselt
   ega tavapärase muudatuse osana.
+- Testimine peab olema sihipärane, suunatud ja pigem kitsas. Käivitada tuleb vaid muudatusega seotud testid kui vastupidist selgesõnaliselt ülesandes ei nõuta. Igaks juhuks ei tohi testida!
 - Nõutud testid tuleb eelnevalt kirjeldada failis `docs/testid.md` ja piirata
   konkreetse muudatuse kontrollimiseks vajaliku ulatusega.
 - Ilma kasutaja eraldi loata ei tohi käivitada teste ega kontrollskripte, mis
@@ -129,6 +137,8 @@ Koostaja: AI (OpenAI Codex), kasutaja juhiste järgi. Käesoleva dokumendi esime
 Registrit tuleb täiendada kohe, kui projektile lisandub README, andmeskeem, API leping, konteinerite kirjeldus, hindamisandmete register või muu asjakohane allikas. Registrisse kuulumine ei anna allikale teiste ees ülimuslikkust.
 - [`app.py`](../app.py) — API ja liiklustuvastuse rakendusloogika.
 - [`docker-compose.yml`](../docker-compose.yml) — konteineri käitus, mudeli mount ja võrk.
+- [`deploy.sh`](../deploy.sh) — muudetud API või UI teenuse sihitud
+  juurutamine ning healthcheck ja avaliku vaate kontroll.
 - [`Dockerfile`](../Dockerfile) — rakenduse Docker image'i ehitus.
 - [`.env.example`](../.env.example) — käituskeskkonna seadistuse näidis.
 - [`db/erd.md`](../db/erd.md) — Oracle'i aktiivõppe andmemudel, tabelid, seosed ja terviklusreeglid.

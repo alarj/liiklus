@@ -115,6 +115,16 @@ sõidukite (auto, buss, tramm) arvud ning koordinaadid.
      tegelikult rakendatud väärtused salvestatakse kandidaadi `analysis_json`
      metaandmetesse. Väljalülitatud filtri korral lävendit ei salvestata.
    - `/api/training-packages` haldab pakke, piltide seoseid ja ZIP-eksporti.
+     Polügoniga kaameraprofiili korral rakendatakse mask ZIP-i koostamisel
+     mälus; kettal olev treeningpilt jääb muutmata. Maskita profiili korral
+     lisatakse ZIP-i kettal olev originaalpilt.
+     Live-kaamera pildi ja YOLO-märgendite nimi sisaldab ZIP-is kandidaadiks
+     märkimise aega; käsitsi üles laaditud pilt säilitab algse failinime.
+     Paki sisu kuvatakse eraldi modalis ZIP-iga samade failinimedega;
+     lisamise sihtpaki valimine sisuvaadet automaatselt ei ava.
+     Avatud pakist saab pildi eemaldada nii kandidaadi kaardilt kui ka
+     sisumodalist ning sisumodal võimaldab eemaldada kogu paki sisu korraga.
+     Lukustatud paki puhul eemaldamise toiminguid ei kuvata.
    - Täpne andmemudel on failis [`../db/erd.md`](../db/erd.md).
 
 ## Docker-konteiner
@@ -123,6 +133,8 @@ sõidukite (auto, buss, tramm) arvud ning koordinaadid.
 - Uvicorn kasutab ühte worker'it.
 - ONNX Runtime kasutab `.env` väärtuse `ORT_INTRA_OP_NUM_THREADS=3` järgi
   kolme operaatorite arvutuslõime. Eraldi Docker CPU-piirangut ei rakendata.
+- ONNX Runtime’i 1DS telemeetria on Docker image’is väärtusega
+  `ORT_DISABLE_TELEMETRY=1` välja lülitatud.
 - Mudeli usalduslävendi vaikeväärtus tuleb `.env` muutujast
   `MODEL_CONFIDENCE_THRESHOLD=0.45`; päringu `conf` võib selle üle kirjutada.
 - Klassideülese duplikaadifiltri vaikeolek ja IoU lävend tulevad kohustuslikest
@@ -149,6 +161,10 @@ sõidukite (auto, buss, tramm) arvud ning koordinaadid.
 - UI töötab eraldi `liiklus-ui` nginx-konteineris; UI-d ei ühendata API
   rakenduse ega API Docker image'iga.
 - Avalik nginx suunab `/` UI-le ja `/api/` API-le.
+- Rakenduse konteinerid juurutatakse `deploy.sh` skriptiga. Skripti `ui` ja
+  `api` režiimid ehitavad ainult muudetud teenuse, ootavad selle healthcheck'i
+  ning kontrollivad avalikku vaadet; välist nginx'i tavapärase juurutuse käigus
+  ei taaskäivitata ega laadita uuesti.
 - UI võtab vastu ühe JPEG- või PNG-pildi korraga ja saadab selle otspunktile
   `POST /api/detect/image`. Brauser ei korda tuvastus-, loendus-, pilditöötlus-
   ega sisendi piirangute äriloogikat.
@@ -156,8 +172,9 @@ sõidukite (auto, buss, tramm) arvud ning koordinaadid.
   tuvastused. API JSON-vastust saab vaadata eraldi modalis; kuvamiseks loodud
   koopiast eemaldatakse lennult `annotated_image.base64`, sest pilt kuvatakse
   eraldi tavavaates. Modali ikoonnupust saab sama JSON-i ilma Base64-väljata
-  `.json` failina alla laadida. Tulemuste all kuvatakse ainult JSON-vaate nupp;
-  uue pildi saab valida lehe ülaosas oleva pildisisendi kaudu.
+  `.json` failina alla laadida. JSON-vaate nupu kõrval saab märgendatud pildi
+  alla laadida; tuvastuspiirkond lisatakse faili ainult siis, kui selle kuvamise
+  lüliti on sees. Uue pildi saab valida lehe ülaosas oleva pildisisendi kaudu.
 - Märgendatud pildi kastijoone paksus, klassiteksti suurus, tekstitaust ja
   vahed skaleeruvad algpildi mõõdu järgi. Ligikaudu 1152 px laiuse pildi juures
   kasutatakse baasväärtusi; suure pildi vähendamisel UI-s peab annotatsioon

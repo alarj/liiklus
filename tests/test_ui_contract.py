@@ -83,3 +83,48 @@ def test_user_role_opens_live_view_and_hides_training_controls() -> None:
     assert 'elements.trainingTab.classList.toggle("hidden", !admin)' in javascript
     assert 'elements.candidateButton.classList.toggle("hidden", !admin)' in javascript
     assert '!isAdmin() || !state.live.paused || !state.live.result' in javascript
+
+
+def test_training_candidate_actions_and_dialogs_are_present() -> None:
+    html = (PROJECT_ROOT / "ui/index.html").read_text(encoding="utf-8")
+    javascript = (PROJECT_ROOT / "ui/assets/app-v2.js").read_text(encoding="utf-8")
+    translations = json.loads(
+        (PROJECT_ROOT / "ui/assets/i18n/et.json").read_text(encoding="utf-8")
+    )
+
+    assert 'id="editCandidateDialog"' in html
+    assert 'id="candidateDownloadDialog"' in html
+    assert 'id="downloadAnnotatedButton"' in html
+    assert 'id="packageContentsDialog"' in html
+    assert 'id="packageContentsList"' in html
+    assert 'id="removeAllPackageImagesButton"' in html
+    assert 'id="confirmationDialog"' in html
+    assert 'id="candidateMessage"' in html
+    assert 'method: "PATCH"' in javascript
+    assert 'handleProfileChange();\n    selectFile(file);' in javascript
+    assert "candidate.download_filename" in javascript
+    assert "_margend" in javascript
+    assert "elements.detectionAreaInput.checked" in javascript
+    assert "image.filename" in javascript
+    assert 'elements.packageSelect.addEventListener("change", updateAddButton)' in javascript
+    assert "removeAllFromPackage" in javascript
+    assert "candidate-package-remove" in javascript
+    assert "window.confirm" not in javascript
+    assert "requestConfirmation" in javascript
+    assert "downloadCandidateImage(candidate, false)" in javascript
+    assert 'masked=${masked ? "true" : "false"}' in javascript
+    assert translations["training.delete"] == "Kustuta"
+    assert translations["training.analyze"] == "Analüüsi"
+    assert translations["training.download_masked"] == "Maskiga originaalpilt"
+    assert translations["training.remove_all"] == "Eemalda kõik"
+
+
+def test_auto_source_schema_and_insert_contract() -> None:
+    schema = (PROJECT_ROOT / "db/schema/001_core_schema.sql").read_text(
+        encoding="utf-8"
+    )
+    database = (PROJECT_ROOT / "database.py").read_text(encoding="utf-8")
+
+    assert "auto_source NUMBER(1)" in schema
+    assert "original_filename, auto_source" in database
+    assert ":original_filename, :auto_source" in database

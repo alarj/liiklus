@@ -38,6 +38,10 @@ const state = {
   packages: [],
   selectedCandidateIds: new Set(),
   candidateSource: "analysis",
+  editCandidateTarget: null,
+  downloadCandidateTarget: null,
+  packageContentsTarget: null,
+  confirmationResolver: null,
   liveCandidateTarget: null,
   handlingUnauthorized: false,
   live: {
@@ -100,6 +104,17 @@ function bindEvents() {
   elements.liveCandidateButton.addEventListener("click", () => openCandidateDialog("live"));
   elements.cancelCandidateButton.addEventListener("click", () => elements.candidateDialog.close());
   elements.candidateForm.addEventListener("submit", saveCandidate);
+  elements.cancelEditCandidateButton.addEventListener("click", closeEditCandidateDialog);
+  elements.editCandidateForm.addEventListener("submit", updateCandidateDetails);
+  elements.cancelCandidateDownloadButton.addEventListener("click", closeCandidateDownloadDialog);
+  elements.downloadCandidateOriginalButton.addEventListener("click", () => downloadSelectedCandidate(false));
+  elements.downloadCandidateMaskedButton.addEventListener("click", () => downloadSelectedCandidate(true));
+  elements.closePackageContentsButton.addEventListener("click", () => elements.packageContentsDialog.close());
+  elements.removeAllPackageImagesButton.addEventListener("click", removeAllFromPackage);
+  elements.confirmationConfirmButton.addEventListener("click", () => closeConfirmation(true));
+  elements.confirmationCancelButton.addEventListener("click", () => closeConfirmation(false));
+  elements.confirmationDialog.addEventListener("cancel", (event) => { event.preventDefault(); closeConfirmation(false); });
+  elements.downloadAnnotatedButton.addEventListener("click", downloadAnnotatedImage);
   elements.viewJsonButton.addEventListener("click", openJsonDialog);
   elements.downloadJsonButton.addEventListener("click", downloadJson);
   elements.closeJsonButton.addEventListener("click", () => elements.jsonDialog.close());
@@ -121,7 +136,7 @@ function bindEvents() {
   elements.selectAllCandidates.addEventListener("change", toggleAllCandidates);
   elements.packageCreateForm.addEventListener("submit", createPackage);
   elements.addToPackageButton.addEventListener("click", addSelectedToPackage);
-  elements.packageSelect.addEventListener("change", () => { updateAddButton(); loadSelectedPackage(); });
+  elements.packageSelect.addEventListener("change", updateAddButton);
   window.addEventListener("beforeunload", () => { stopLiveTimers(); stopLiveHeartbeat(); revokePreviewUrl(); });
 }
 
@@ -712,6 +727,7 @@ function crossClassRequestOptions() {
 
 function renderResults() {
   const comparison = state.results.length > 1;
+  elements.downloadAnnotatedButton.classList.toggle("hidden", comparison);
   elements.resultModel.textContent = state.results[0]?.model || "—";
   elements.resultProfile.textContent = state.results[0]?.profile?.name || "—";
   elements.singleResult.classList.toggle("hidden", comparison);
@@ -823,14 +839,20 @@ function renderTrainingHistory(history) {
 }
 
 function renderQuickTags(tags) {
-  elements.candidateTags.replaceChildren();
-  tags.forEach((tag) => { const label = document.createElement("label"); label.className = "tag-choice"; const input = document.createElement("input"); input.type = "checkbox"; input.value = tag; label.append(input, document.createTextNode(tag)); elements.candidateTags.append(label); });
+  renderTagChoices(elements.candidateTags, tags);
+  renderTagChoices(elements.editCandidateTags, tags);
+}
+
+function renderTagChoices(container, tags) {
+  container.replaceChildren();
+  tags.forEach((tag) => { const label = document.createElement("label"); label.className = "tag-choice"; const input = document.createElement("input"); input.type = "checkbox"; input.value = tag; label.append(input, document.createTextNode(tag)); container.append(label); });
 }
 
 function openCandidateDialog(source) {
   state.candidateSource = source;
   state.liveCandidateTarget = null;
   elements.candidateForm.reset();
+  clearMessage(elements.candidateMessage);
   if (source === "live") {
     if (!state.live.paused || !state.live.result?.image_sha256) return;
     state.liveCandidateTarget = {
@@ -849,6 +871,10 @@ async function saveCandidate(event) {
   event.preventDefault();
   const selectedTags = [...elements.candidateTags.querySelectorAll("input:checked")].map((input) => input.value);
   const reason = elements.candidateReason.value.trim();
+  if (!reason && !selectedTags.length) {
+    showMessage(elements.candidateMessage, translate("candidate.reason_required"), true);
+    return;
+  }
   if (state.candidateSource === "live") {
     if (!state.liveCandidateTarget) return;
     const body = { ...state.liveCandidateTarget, reason, tags: selectedTags };
@@ -898,7 +924,7 @@ async function refreshTrainingCount() {
 function handleTrainingProfileChange() {
   elements.trainingPackageFilter.value = "";
   elements.packageSelect.value = "";
-  elements.packageContents.classList.add("hidden");
+  if (elements.packageContentsDialog.open) elements.packageContentsDialog.close();
   loadTrainingData();
 }
 
@@ -925,14 +951,114 @@ function renderCandidates() {
     const body = document.createElement("div"); const name = document.createElement("h3"); name.textContent = candidate.original_filename; const reason = document.createElement("p"); reason.textContent = candidate.reason;
     const meta = document.createElement("p"); meta.className = "muted"; meta.textContent = translate("training.candidate_by", { name: candidate.candidate_by_name || candidate.candidate_by_email, date: formatDateTime(candidate.created) });
     const profile = document.createElement("p"); profile.className = "muted"; profile.textContent = translate("training.profile_value", { name: candidate.profile.name, version: candidate.profile.version });
+    const annotation = document.createElement("div"); annotation.className = "candidate-annotation";
+    if (candidate.reason) annotation.append(reason);
+    const tagEditRow = document.createElement("div"); tagEditRow.className = "candidate-tag-edit-row";
     const tags = document.createElement("div"); tags.className = "saved-tags"; (candidate.tags || []).forEach((tag) => { const badge = document.createElement("span"); badge.textContent = tag; tags.append(badge); });
+    const edit = document.createElement("button"); edit.type = "button"; edit.className = "icon-button candidate-edit-button"; edit.setAttribute("aria-label", translate("training.edit")); edit.title = translate("training.edit"); edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 20h4l10.5-10.5a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg>'; edit.addEventListener("click", () => openEditCandidateDialog(candidate));
+    tagEditRow.append(tags, edit); annotation.append(tagEditRow);
     const counts = document.createElement("p"); counts.className = "muted"; counts.textContent = Object.entries(candidate.detections_summary?.counts || {}).map(([name, count]) => `${classLabel(name)}: ${count}`).join(" · ");
     const packages = document.createElement("div"); packages.className = "candidate-packages"; const packageLabel = document.createElement("strong"); packageLabel.textContent = translate("training.candidate_packages"); packages.append(packageLabel);
     if (!(candidate.packages || []).length) { const empty = document.createElement("span"); empty.textContent = translate("training.package_filter_none"); packages.append(empty); }
-    else { const list = document.createElement("ul"); candidate.packages.forEach((item) => { const row = document.createElement("li"); row.textContent = `${item.package_name} · ${item.added_by_name || item.added_by_email} · ${formatDateTime(item.added_at)}`; list.append(row); }); packages.append(list); }
+    else { const list = document.createElement("ul"); candidate.packages.forEach((item) => {
+      const row = document.createElement("li"); const text = document.createElement("span"); text.textContent = `${item.package_name} · ${item.added_by_name || item.added_by_email} · ${formatDateTime(item.added_at)}`; row.append(text);
+      const packageItem = state.packages.find((value) => value.public_id === item.package_id);
+      if (packageItem && !packageItem.first_downloaded_at) {
+        const removeMembership = document.createElement("button"); removeMembership.type = "button"; removeMembership.className = "candidate-package-remove"; removeMembership.setAttribute("aria-label", translate("training.remove_from_named_package", { name: item.package_name })); removeMembership.title = translate("training.remove_from_named_package", { name: item.package_name }); removeMembership.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg>'; removeMembership.addEventListener("click", () => removeFromPackage(item.package_id, candidate.public_id, false)); row.append(removeMembership);
+      }
+      list.append(row);
+    }); packages.append(list); }
+    const actions = document.createElement("div"); actions.className = "card-actions candidate-actions";
+    const analyze = document.createElement("button"); analyze.type = "button"; analyze.className = "secondary-button compact"; analyze.textContent = translate("training.analyze"); analyze.addEventListener("click", () => prepareCandidateAnalysis(candidate));
+    const download = document.createElement("button"); download.type = "button"; download.className = "icon-button candidate-action-icon"; download.setAttribute("aria-label", translate("training.download_image")); download.title = translate("training.download_image"); download.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M5 19h14"/></svg>'; download.addEventListener("click", () => openCandidateDownload(candidate));
     const remove = document.createElement("button"); remove.type = "button"; remove.className = "danger-button compact"; remove.textContent = translate("training.delete"); remove.addEventListener("click", () => deleteCandidate(candidate.public_id));
-    body.append(name, profile); if (candidate.reason) body.append(reason); if (tags.childElementCount) body.append(tags); body.append(counts, meta, packages, remove); card.append(checkbox, image, body); elements.candidateGrid.append(card);
+    actions.append(analyze, download, remove);
+    body.append(name, profile, annotation, counts, meta, packages, actions); card.append(checkbox, image, body); elements.candidateGrid.append(card);
   });
+}
+
+function candidateProfile(candidate) {
+  return (state.user?.camera_profiles || []).find((profile) => profile.code === candidate.profile.code) || null;
+}
+
+function openEditCandidateDialog(candidate) {
+  state.editCandidateTarget = candidate;
+  elements.editCandidateForm.reset();
+  elements.editCandidateReason.value = candidate.reason || "";
+  renderTagChoices(
+    elements.editCandidateTags,
+    [...new Set([...(state.user?.training_quick_tags || []), ...(candidate.tags || [])])],
+  );
+  const selected = new Set(candidate.tags || []);
+  elements.editCandidateTags.querySelectorAll("input").forEach((input) => { input.checked = selected.has(input.value); });
+  clearMessage(elements.editCandidateMessage);
+  elements.editCandidateDialog.showModal();
+}
+
+function closeEditCandidateDialog() {
+  state.editCandidateTarget = null;
+  elements.editCandidateDialog.close();
+}
+
+async function updateCandidateDetails(event) {
+  event.preventDefault();
+  if (!state.editCandidateTarget) return;
+  const reason = elements.editCandidateReason.value.trim();
+  const tags = [...elements.editCandidateTags.querySelectorAll("input:checked")].map((input) => input.value);
+  if (!reason && !tags.length) {
+    showMessage(elements.editCandidateMessage, translate("candidate.reason_required"), true);
+    return;
+  }
+  try {
+    await apiRequest(`/training-pool/${state.editCandidateTarget.public_id}`, { method: "PATCH", body: JSON.stringify({ reason, tags }) });
+    closeEditCandidateDialog();
+    showMessage(elements.trainingMessage, translate("training.updated"));
+    await loadTrainingData();
+  } catch (error) { showMessage(elements.editCandidateMessage, error.message, true); }
+}
+
+async function prepareCandidateAnalysis(candidate) {
+  const profile = candidateProfile(candidate);
+  if (!profile) return;
+  try {
+    const blob = await apiRequest(`/training-pool/${candidate.public_id}/image`, {}, "blob");
+    const file = new File([blob], candidate.download_filename, { type: blob.type || "image/jpeg" });
+    switchView("analysis");
+    elements.profileSelect.value = profile.code;
+    handleProfileChange();
+    selectFile(file);
+    elements.analysisView.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (error) { showMessage(elements.trainingMessage, error.message, true); }
+}
+
+function openCandidateDownload(candidate) {
+  if (!profileHasDetectionArea(candidateProfile(candidate))) {
+    downloadCandidateImage(candidate, false);
+    return;
+  }
+  state.downloadCandidateTarget = candidate;
+  elements.candidateDownloadDialog.showModal();
+}
+
+function closeCandidateDownloadDialog() {
+  state.downloadCandidateTarget = null;
+  elements.candidateDownloadDialog.close();
+}
+
+async function downloadSelectedCandidate(masked) {
+  const candidate = state.downloadCandidateTarget;
+  if (!candidate) return;
+  closeCandidateDownloadDialog();
+  await downloadCandidateImage(candidate, masked);
+}
+
+async function downloadCandidateImage(candidate, masked) {
+  try {
+    const blob = await apiRequest(`/training-pool/${candidate.public_id}/image?download=true&masked=${masked ? "true" : "false"}`, {}, "blob");
+    const extension = blob.type === "image/png" ? ".png" : ".jpg";
+    const filename = `${safeFilename(candidate.download_filename)}${masked ? "_mask" : ""}${extension}`;
+    downloadBlob(blob, filename);
+  } catch (error) { showMessage(elements.trainingMessage, error.message, true); }
 }
 
 function renderPackageFilter() {
@@ -965,36 +1091,54 @@ function renderPackages() {
 function renderPackageSelect() {
   elements.packageSelect.replaceChildren(); const placeholder = document.createElement("option"); placeholder.value = ""; placeholder.textContent = translate("training.select_package"); elements.packageSelect.append(placeholder);
   state.packages.filter((item) => !item.first_downloaded_at).forEach((item) => { const option = document.createElement("option"); option.value = item.public_id; option.textContent = item.package_name; elements.packageSelect.append(option); });
-  elements.packageContents.classList.add("hidden");
-}
-
-async function loadSelectedPackage() {
-  const packageId = elements.packageSelect.value;
-  elements.packageContents.classList.toggle("hidden", !packageId);
-  if (!packageId) return;
-  await showPackageContents(packageId);
 }
 
 async function showPackageContents(packageId) {
-  elements.packageContents.replaceChildren();
-  elements.packageContents.classList.remove("hidden");
+  elements.packageContentsList.replaceChildren();
   try {
     const item = await apiRequest(`/training-packages/${packageId}`);
-    const heading = document.createElement("h3"); heading.textContent = `${translate("training.package_contents")}: ${item.package_name}`; elements.packageContents.append(heading);
+    state.packageContentsTarget = packageId;
+    elements.packageContentsTitle.textContent = `${translate("training.package_contents")}: ${item.package_name}`;
+    elements.removeAllPackageImagesButton.classList.toggle("hidden", Boolean(item.first_downloaded_at) || item.items.length === 0);
     const list = document.createElement("ul");
     item.items.forEach((image) => {
-      const row = document.createElement("li"); const text = document.createElement("span"); text.textContent = `${image.original_filename} · ${formatDateTime(image.added_at)} · ${image.added_by}`; row.append(text);
-      if (!item.first_downloaded_at) { const remove = document.createElement("button"); remove.type = "button"; remove.className = "secondary-button compact"; remove.textContent = translate("training.remove_from_package"); remove.addEventListener("click", () => removeFromPackage(packageId, image.id)); row.append(remove); }
+      const row = document.createElement("li"); const text = document.createElement("span"); text.textContent = `${image.filename} · ${formatDateTime(image.added_at)} · ${image.added_by}`; row.append(text);
+      if (!item.first_downloaded_at) { const remove = document.createElement("button"); remove.type = "button"; remove.className = "secondary-button compact"; remove.textContent = translate("training.remove_from_package"); remove.addEventListener("click", () => removeFromPackage(packageId, image.id, true)); row.append(remove); }
       list.append(row);
     });
-    elements.packageContents.append(list);
-    elements.packageContents.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    elements.packageContentsList.append(list);
+    if (!elements.packageContentsDialog.open) elements.packageContentsDialog.showModal();
   } catch (error) { showMessage(elements.trainingMessage, error.message, true); }
 }
 
-async function removeFromPackage(packageId, imageId) {
-  try { await apiRequest(`/training-packages/${packageId}/images/${imageId}`, { method: "DELETE" }); await loadTrainingData(); }
+async function removeFromPackage(packageId, imageId, refreshContents) {
+  try { await apiRequest(`/training-packages/${packageId}/images/${imageId}`, { method: "DELETE" }); await loadTrainingData(); if (refreshContents) await showPackageContents(packageId); }
   catch (error) { showMessage(elements.trainingMessage, error.message, true); }
+}
+
+async function removeAllFromPackage() {
+  const packageId = state.packageContentsTarget;
+  if (!packageId || !(await requestConfirmation(translate("training.remove_all_confirm"), translate("training.remove_all")))) return;
+  try {
+    await apiRequest(`/training-packages/${packageId}/images`, { method: "DELETE" });
+    await loadTrainingData();
+    await showPackageContents(packageId);
+  } catch (error) { showMessage(elements.trainingMessage, error.message, true); }
+}
+
+function requestConfirmation(message, confirmLabel) {
+  if (state.confirmationResolver) closeConfirmation(false);
+  elements.confirmationMessage.textContent = message;
+  elements.confirmationConfirmButton.textContent = confirmLabel;
+  elements.confirmationDialog.showModal();
+  return new Promise((resolve) => { state.confirmationResolver = resolve; });
+}
+
+function closeConfirmation(confirmed) {
+  const resolve = state.confirmationResolver;
+  state.confirmationResolver = null;
+  if (elements.confirmationDialog.open) elements.confirmationDialog.close();
+  if (resolve) resolve(confirmed);
 }
 
 function toggleAllCandidates() {
@@ -1022,7 +1166,7 @@ async function downloadPackage(item) {
 }
 
 async function deleteCandidate(id) {
-  if (!window.confirm(translate("training.delete_confirm"))) return;
+  if (!(await requestConfirmation(translate("training.delete_confirm"), translate("training.delete")))) return;
   try { await apiRequest(`/training-pool/${id}`, { method: "DELETE" }); showMessage(elements.trainingMessage, translate("training.deleted")); await loadTrainingData(); }
   catch (error) { showMessage(elements.trainingMessage, error.message, true); }
 }
@@ -1030,6 +1174,29 @@ async function deleteCandidate(id) {
 function openJsonDialog() { const values = displayResults(); elements.jsonOutput.textContent = JSON.stringify(values.length === 1 ? values[0] : values, null, 2); elements.jsonDialog.showModal(); }
 function displayResults() { return state.results.map((result) => { const copy = structuredClone(result); if (copy.annotated_image) delete copy.annotated_image.base64; return copy; }); }
 function downloadJson() { const value = state.results.length === 1 ? displayResults()[0] : displayResults(); const url = URL.createObjectURL(new Blob([`${JSON.stringify(value, null, 2)}\n`], { type: "application/json" })); const link = document.createElement("a"); link.href = url; link.download = `${safeFilename(state.selectedFile?.name || "tuvastus")}-tuvastus.json`; link.click(); URL.revokeObjectURL(url); }
+async function downloadAnnotatedImage() {
+  const result = state.results.length === 1 ? state.results[0] : null;
+  if (!result || !state.selectedFile) return;
+  try {
+    const image = await loadImage(imageDataUrl(result));
+    const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d"); context.drawImage(image, 0, 0);
+    const profile = resultProfile(result);
+    if (elements.detectionAreaInput.checked && profileHasDetectionArea(profile)) drawDetectionArea(context, canvas.width, canvas.height, profile.roi_polygon);
+    const mediaType = result.annotated_image.media_type === "image/png" ? "image/png" : "image/jpeg";
+    const extension = mediaType === "image/png" ? ".png" : ".jpg";
+    const blob = await canvasBlob(canvas, mediaType);
+    downloadBlob(blob, `${safeFilename(state.selectedFile.name)}_margend${extension}`);
+  } catch (_) { showMessage(elements.requestMessage, translate("errors.request"), true); }
+}
+function loadImage(src) { return new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = reject; image.src = src; }); }
+function canvasBlob(canvas, mediaType) { return new Promise((resolve, reject) => canvas.toBlob((blob) => { if (blob) resolve(blob); else reject(new Error(translate("errors.request"))); }, mediaType, 0.95)); }
+function downloadBlob(blob, filename) { const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = filename; link.click(); URL.revokeObjectURL(url); }
+function drawDetectionArea(context, width, height, points) {
+  const scaled = points.map(([x, y]) => [x * width, y * height]);
+  context.save(); context.beginPath(); context.rect(0, 0, width, height); context.moveTo(scaled[0][0], scaled[0][1]); scaled.slice(1).forEach(([x, y]) => context.lineTo(x, y)); context.closePath(); context.fillStyle = "rgba(0, 0, 0, 0.24)"; context.fill("evenodd");
+  context.beginPath(); context.moveTo(scaled[0][0], scaled[0][1]); scaled.slice(1).forEach(([x, y]) => context.lineTo(x, y)); context.closePath(); context.strokeStyle = "#f00000"; context.lineWidth = 3; context.setLineDash([14, 9]); context.stroke(); context.restore();
+}
 function openLargeImage(src, result = null) { elements.largeImage.src = src; configureDetectionAreaOverlay(elements.largeDetectionAreaOverlay, resultProfile(result), elements.detectionAreaInput.checked); elements.imageDialog.showModal(); }
 function imageDataUrl(result) { return `data:${result.annotated_image.media_type};base64,${result.annotated_image.base64}`; }
 
