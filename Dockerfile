@@ -2,7 +2,8 @@ FROM python:3.11-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    ORT_DISABLE_TELEMETRY=1
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends libgomp1 \
@@ -32,6 +33,7 @@ RUN pip install --no-cache-dir --requirement requirements-test.txt
 
 COPY --chown=app:app tests ./tests
 COPY --chown=app:app ui ./ui
+COPY --chown=app:app db ./db
 
 USER app
 

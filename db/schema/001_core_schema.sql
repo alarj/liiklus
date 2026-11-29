@@ -100,6 +100,7 @@ CREATE TABLE training_images (
     candidate_by_user_id NUMBER(19) NOT NULL,
     camera_profile_id NUMBER(19) NOT NULL,
     original_filename VARCHAR2(500 CHAR) NOT NULL,
+    auto_source NUMBER(1),
     image_relative_path VARCHAR2(1000 CHAR) NOT NULL,
     label_relative_path VARCHAR2(1000 CHAR) NOT NULL,
     source_media_type VARCHAR2(255 CHAR) NOT NULL,

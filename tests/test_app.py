@@ -9,6 +9,7 @@ from dataclasses import replace
 from decimal import Decimal
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -145,6 +146,212 @@ def test_training_endpoints_require_admin(client: TestClient) -> None:
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Administrator access required"
+
+
+def test_remove_all_training_package_images_uses_single_repository_operation() -> None:
+    repository = SimpleNamespace(remove_all_images_from_package=lambda package_id: 3)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository)),
+        session={"csrf_token": "test-token"},
+        headers={"X-CSRF-Token": "test-token"},
+    )
+
+    result = traffic_app.remove_all_training_package_images(
+        "package-1", request, TEST_ADMIN
+    )
+
+    assert result == {"removed_count": 3}
+
+
+def test_candidate_details_require_reason_or_tag() -> None:
+    with pytest.raises(HTTPException, match="reason or select at least one tag") as error:
+        traffic_app._candidate_details("  ", [" "])
+
+    assert error.value.status_code == 422
+    assert traffic_app._candidate_details("  Märkus  ", [" Hämar/öö ", "Hämar/öö"]) == (
+        "Märkus",
+        ["Hämar/öö"],
+    )
+
+
+def test_training_candidate_details_can_be_updated(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    updated: dict[str, object] = {}
+
+    class Repository:
+        def update_training_image_details(
+            self, public_id: str, reason: str | None, tags: list[str]
+        ) -> None:
+            updated.update(public_id=public_id, reason=reason, tags=tags)
+
+    monkeypatch.setattr(traffic_app, "_repository", lambda request: Repository())
+    monkeypatch.setattr(traffic_app, "_verify_csrf", lambda request: None)
+
+    response = client.patch(
+        "/api/training-pool/candidate-1",
+        json={"reason": "  Uus märkus  ", "tags": ["Hämar/öö", "Hämar/öö"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"reason": "Uus märkus", "tags": ["Hämar/öö"]}
+    assert updated == {
+        "public_id": "candidate-1",
+        "reason": "Uus märkus",
+        "tags": ["Hämar/öö"],
+    }
+
+
+def test_training_candidate_details_reject_empty_update(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(traffic_app, "_verify_csrf", lambda request: None)
+
+    response = client.patch(
+        "/api/training-pool/candidate-1",
+        json={"reason": " ", "tags": []},
+    )
+
+    assert response.status_code == 422
+
+
+def test_masked_training_image_download_uses_profile_polygon(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: traffic_app.Path,
+) -> None:
+    image = np.full((20, 20, 3), (10, 20, 30), dtype=np.uint8)
+    image_path = tmp_path / "candidate.png"
+    image_path.write_bytes(_encode(image, ".png"))
+    profile = replace(
+        traffic_app._camera_profiles(FakeRepository().list_camera_profiles())[0],
+        roi_mask=traffic_app.RoiMask(
+            normalized_points=(
+                (0.25, 0.25),
+                (0.75, 0.25),
+                (0.75, 0.75),
+                (0.25, 0.75),
+            ),
+            fill_rgb=(114, 114, 114),
+        ),
+    )
+    item = {
+        "camera_profile_id": profile.camera_profile_id,
+        "image_relative_path": image_path.name,
+        "stored_media_type": "image/png",
+        "original_filename": "kaader.png",
+        "auto_source": 1,
+        "created": datetime(2026, 11, 28, 20, 45, 30),
+    }
+    repository = SimpleNamespace(get_training_image=lambda public_id: item)
+    monkeypatch.setattr(traffic_app, "_repository", lambda request: repository)
+    monkeypatch.setattr(
+        traffic_app,
+        "_pool_path",
+        lambda settings, relative_path: image_path,
+    )
+    monkeypatch.setattr(
+        traffic_app,
+        "_camera_profile_by_id",
+        lambda request, camera_profile_id: profile,
+    )
+
+    response = client.get(
+        "/api/training-pool/candidate-1/image?masked=true&download=true"
+    )
+    decoded = cv2.imdecode(
+        np.frombuffer(response.content, dtype=np.uint8),
+        cv2.IMREAD_COLOR,
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert 'filename="20261128_204530_kaader_mask.png"' in response.headers["content-disposition"]
+    np.testing.assert_array_equal(decoded[0, 0], (114, 114, 114))
+    np.testing.assert_array_equal(decoded[10, 10], (10, 20, 30))
+
+
+def test_training_download_filenames_follow_auto_source() -> None:
+    created = datetime(2026, 11, 28, 20, 45, 30)
+    automatic = {
+        "original_filename": "cam217.jpg",
+        "stored_media_type": "image/jpeg",
+        "auto_source": 1,
+        "created": created,
+    }
+    manual = {
+        "original_filename": "minu-pilt.png",
+        "stored_media_type": "image/png",
+        "auto_source": 0,
+        "created": created,
+    }
+
+    assert traffic_app._training_download_filename(automatic) == (
+        "20261128_204530_cam217.jpg"
+    )
+    assert traffic_app._training_download_filename(automatic, "_mask") == (
+        "20261128_204530_cam217_mask.jpg"
+    )
+    assert traffic_app._training_download_filename(manual) == "minu-pilt.png"
+    manual["auto_source"] = None
+    assert traffic_app._training_download_filename(manual, "_mask") == (
+        "minu-pilt_mask.png"
+    )
+
+
+def test_zip_masking_changes_export_bytes_but_not_source_file(tmp_path: Path) -> None:
+    source = np.full((20, 20, 3), (10, 20, 30), dtype=np.uint8)
+    source_path = tmp_path / "training.png"
+    assert cv2.imwrite(str(source_path), source)
+    source_bytes = source_path.read_bytes()
+    roi_mask = traffic_app.RoiMask(
+        normalized_points=((0.5, 0.0), (1.0, 0.0), (1.0, 1.0), (0.5, 1.0)),
+        fill_rgb=(114, 114, 114),
+    )
+
+    exported = traffic_app._encode_masked_training_image(
+        source_path, "image/png", roi_mask, 90
+    )
+    decoded = cv2.imdecode(np.frombuffer(exported, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+    assert source_path.read_bytes() == source_bytes
+    np.testing.assert_array_equal(decoded[10, 2], (114, 114, 114))
+    np.testing.assert_array_equal(decoded[10, 17], (10, 20, 30))
+
+
+def test_manual_upload_marks_training_candidate_as_non_automatic(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved: dict[str, object] = {}
+
+    def save_candidate(*args: object, **kwargs: object) -> dict[str, object]:
+        del args
+        saved.update(kwargs)
+        return {"id": "candidate-id"}
+
+    monkeypatch.setattr(traffic_app, "_verify_csrf", lambda request: None)
+    monkeypatch.setattr(
+        traffic_app,
+        "_read_upload",
+        lambda file, settings: (b"image", 1, 1),
+    )
+    monkeypatch.setattr(
+        traffic_app,
+        "_create_training_candidate_from_data",
+        save_candidate,
+    )
+
+    response = client.post(
+        "/api/training-pool",
+        files={"file": ("minu-pilt.jpg", b"image", "image/jpeg")},
+        data={"reason": "Test"},
+    )
+
+    assert response.status_code == 201
+    assert saved["auto_source"] == 0
 
 
 def _enable_live_profile(
@@ -466,6 +673,7 @@ def test_paused_live_frame_is_saved_to_training_from_clean_cached_image(
     assert saved["source_data"] == image
     assert saved["source_media_type"] == "image/jpeg"
     assert saved["profile"] == profile
+    assert saved["auto_source"] == 1
 
 
 def test_live_frame_rejects_profile_without_source_url(client: TestClient) -> None:

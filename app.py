@@ -163,6 +163,11 @@ class LiveTrainingCandidateRequest(BaseModel):
     cross_class_iou_threshold: float | None = Field(default=None, ge=0.01, le=1.0)
 
 
+class TrainingCandidateUpdateRequest(BaseModel):
+    reason: str = Field(default="", max_length=2000)
+    tags: list[str] = Field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class VehicleClass:
     model_index: int
@@ -1602,6 +1607,16 @@ def _camera_profile(
         ) from exc
 
 
+def _camera_profile_by_id(request: Request, camera_profile_id: int) -> CameraProfile:
+    for profile in request.app.state.camera_profiles:
+        if profile.camera_profile_id == camera_profile_id:
+            return profile
+    raise HTTPException(
+        status.HTTP_409_CONFLICT,
+        "Training image camera profile is no longer available",
+    )
+
+
 def _detector(
     request: Request,
     profile: CameraProfile,
@@ -2266,6 +2281,23 @@ def _parse_tags(raw_tags: str) -> list[str]:
     return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
 
+def _candidate_details(reason: str, tags: list[str]) -> tuple[str, list[str]]:
+    normalized_reason = reason.strip()
+    normalized_tags = list(
+        dict.fromkeys(
+            item.strip()
+            for item in tags
+            if isinstance(item, str) and item.strip()
+        )
+    )
+    if not normalized_reason and not normalized_tags:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Enter a reason or select at least one tag",
+        )
+    return normalized_reason, normalized_tags
+
+
 def _prepare_training_image(
     data: bytes,
     media_type: str,
@@ -2297,6 +2329,24 @@ def _training_filename(public_id: str, original_filename: str, extension: str) -
     stem = Path(original_filename).stem
     safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip(".-")[:100]
     return f"{public_id}_{safe_stem or 'image'}{extension}"
+
+
+def _training_download_filename(
+    item: dict[str, Any], suffix: str = ""
+) -> str:
+    extension = ".png" if item["stored_media_type"] == "image/png" else ".jpg"
+    original_stem = Path(str(item["original_filename"])).stem or "image"
+    stem = original_stem
+    if int(item.get("auto_source") or 0) == 1:
+        created = item.get("created")
+        if isinstance(created, str):
+            try:
+                created = datetime.fromisoformat(created.replace("Z", "+00:00"))
+            except ValueError:
+                created = None
+        if isinstance(created, datetime):
+            stem = f"{created.strftime('%Y%m%d_%H%M%S')}_{original_stem}"
+    return f"{stem}{suffix}{extension}"
 
 
 def _yolo_labels(result: DetectionData, profile: CameraProfile) -> str:
@@ -2340,8 +2390,9 @@ def _create_training_candidate_from_data(
     model: str | None,
     cross_class_dedup: int | None,
     cross_class_iou_threshold: float | None,
+    auto_source: int,
 ) -> dict[str, Any]:
-    reason = reason.strip()
+    reason, tags = _candidate_details(reason, tags)
     settings: Settings = request.app.state.settings
     source_sha256 = hashlib.sha256(source_data).hexdigest()
     history = _repository(request).training_history(
@@ -2395,6 +2446,7 @@ def _create_training_candidate_from_data(
                 "candidate_by_user_id": user.user_id,
                 "camera_profile_id": profile.camera_profile_id,
                 "original_filename": original_filename,
+                "auto_source": auto_source,
                 "image_relative_path": image_relative_path,
                 "label_relative_path": label_relative_path,
                 "source_media_type": source_media_type,
@@ -2408,7 +2460,7 @@ def _create_training_candidate_from_data(
                 "source_sha256": source_sha256,
                 "stored_sha256": hashlib.sha256(stored_data).hexdigest(),
                 "reason": reason or None,
-                "tags_json": list(dict.fromkeys(item.strip() for item in tags if item.strip())),
+                "tags_json": tags,
                 "analysis_json": {
                     "profile": {
                         "code": profile.code,
@@ -2486,6 +2538,7 @@ def create_training_candidate(
         model=model,
         cross_class_dedup=cross_class_dedup,
         cross_class_iou_threshold=cross_class_iou_threshold,
+        auto_source=0,
     )
 
 
@@ -2518,6 +2571,7 @@ async def create_live_training_candidate(
         model=body.model,
         cross_class_dedup=body.cross_class_dedup,
         cross_class_iou_threshold=body.cross_class_iou_threshold,
+        auto_source=1,
     )
 
 
@@ -2537,7 +2591,10 @@ def list_training_candidates(
         q.strip(), limit, offset, package.strip(), selected_profile.camera_profile_id
     )
     for item in result["items"]:
+        item["download_filename"] = _training_download_filename(item)
         item.pop("camera_profile_id", None)
+        item.pop("auto_source", None)
+        item.pop("stored_media_type", None)
         item["profile"] = _camera_profile_reference(selected_profile)
         item.pop("image_relative_path", None)
         tags = item.pop("tags_json", None) or []
@@ -2566,6 +2623,8 @@ def training_candidate_image(
     request: Request,
     user: Annotated[User, Depends(require_admin)],
     thumbnail: bool = False,
+    masked: bool = False,
+    download: bool = False,
 ) -> Response:
     del user
     try:
@@ -2575,8 +2634,50 @@ def training_candidate_image(
     path = _pool_path(request.app.state.settings, item["image_relative_path"])
     if not path.is_file():
         raise HTTPException(status.HTTP_410_GONE, "Training image file is missing")
+    extension = ".png" if item["stored_media_type"] == "image/png" else ".jpg"
+    download_filename = _training_download_filename(item)
+    if masked:
+        profile = _camera_profile_by_id(request, int(item["camera_profile_id"]))
+        if profile.roi_mask is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Training image camera profile does not have a polygon mask",
+            )
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if image is None:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "Image could not be read",
+            )
+        masked_image = _apply_roi_mask(image, profile.roi_mask)
+        encode_extension = ".png" if extension == ".png" else ".jpg"
+        encode_options = (
+            []
+            if encode_extension == ".png"
+            else [cv2.IMWRITE_JPEG_QUALITY, 95]
+        )
+        encoded, output = cv2.imencode(encode_extension, masked_image, encode_options)
+        if not encoded:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "Masked image failed",
+            )
+        masked_filename = _training_download_filename(item, "_mask")
+        return Response(
+            output.tobytes(),
+            media_type=item["stored_media_type"],
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{_safe_archive_name(masked_filename)}"'
+                )
+            },
+        )
     if not thumbnail:
-        return FileResponse(path, media_type=item["stored_media_type"])
+        return FileResponse(
+            path,
+            media_type=item["stored_media_type"],
+            filename=download_filename if download else None,
+        )
     image = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if image is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Image could not be read")
@@ -2590,6 +2691,27 @@ def training_candidate_image(
     if not encoded:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Thumbnail failed")
     return Response(jpeg.tobytes(), media_type="image/jpeg")
+
+
+@app.patch("/api/training-pool/{image_id}")
+def update_training_candidate(
+    image_id: str,
+    body: TrainingCandidateUpdateRequest,
+    request: Request,
+    user: Annotated[User, Depends(require_admin)],
+) -> dict[str, Any]:
+    del user
+    _verify_csrf(request)
+    reason, tags = _candidate_details(body.reason, body.tags)
+    try:
+        _repository(request).update_training_image_details(
+            image_id,
+            reason or None,
+            tags,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return {"reason": reason, "tags": tags}
 
 
 @app.delete("/api/training-pool/{image_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -2663,6 +2785,7 @@ def get_training_package(
     package["items"] = [
         {
             "id": item["public_id"],
+            "filename": _training_download_filename(item),
             "original_filename": item["original_filename"],
             "added_at": item["added_at"],
             "added_by": item["added_by_name"] or item["added_by_email"],
@@ -2709,6 +2832,23 @@ def remove_training_package_image(
     return Response(status_code=204)
 
 
+@app.delete("/api/training-packages/{package_id}/images")
+def remove_all_training_package_images(
+    package_id: str,
+    request: Request,
+    user: Annotated[User, Depends(require_admin)],
+) -> dict[str, int]:
+    del user
+    _verify_csrf(request)
+    try:
+        removed_count = _repository(request).remove_all_images_from_package(package_id)
+    except NotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"removed_count": removed_count}
+
+
 def _safe_archive_name(name: str) -> str:
     value = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")
     return value or "training-package"
@@ -2716,6 +2856,28 @@ def _safe_archive_name(name: str) -> str:
 
 def _delete_file(path: str) -> None:
     Path(path).unlink(missing_ok=True)
+
+
+def _encode_masked_training_image(
+    image_path: Path,
+    stored_media_type: str,
+    roi_mask: RoiMask,
+    jpeg_quality: int,
+) -> bytes:
+    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ConflictError("Training package contains an unreadable image")
+    masked_image = _apply_roi_mask(image, roi_mask)
+    extension = ".png" if stored_media_type == "image/png" else ".jpg"
+    encode_options = (
+        []
+        if extension == ".png"
+        else [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality]
+    )
+    encoded, output = cv2.imencode(extension, masked_image, encode_options)
+    if not encoded:
+        raise ConflictError("Training package image masking failed")
+    return output.tobytes()
 
 
 @app.post("/api/training-packages/{package_id}/download")
@@ -2733,6 +2895,7 @@ def download_training_package(
     if not items:
         raise HTTPException(status.HTTP_409_CONFLICT, "Training package is empty")
     settings: Settings = request.app.state.settings
+    profile = _camera_profile_by_id(request, int(package["camera_profile_id"]))
     temporary = tempfile.NamedTemporaryFile(prefix="liiklus-training-", suffix=".zip", delete=False)
     temporary.close()
     try:
@@ -2750,12 +2913,28 @@ def download_training_package(
                 label_path = _pool_path(settings, item["label_relative_path"])
                 if not image_path.is_file() or not label_path.is_file():
                     raise ConflictError("Training package contains a missing file")
-                archive.write(image_path, arcname=image_path.name)
-                archive.write(label_path, arcname=label_path.name)
+                image_archive_name = _training_download_filename(
+                    item,
+                    "_mask" if profile.roi_mask is not None else "",
+                )
+                label_archive_name = f"{Path(image_archive_name).stem}.txt"
+                if profile.roi_mask is None:
+                    archive.write(image_path, arcname=image_archive_name)
+                else:
+                    archive.writestr(
+                        image_archive_name,
+                        _encode_masked_training_image(
+                            image_path,
+                            item["stored_media_type"],
+                            profile.roi_mask,
+                            settings.training_jpeg_quality,
+                        ),
+                    )
+                archive.write(label_path, arcname=label_archive_name)
                 writer.writerow(
                     [
                         item["public_id"],
-                        image_path.name,
+                        image_archive_name,
                         item["original_filename"],
                         item["created"],
                         item["reason"],

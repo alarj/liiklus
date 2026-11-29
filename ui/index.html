@@ -18,6 +18,7 @@
       <h1 id="login-title" data-i18n="login.title"></h1>
       <p class="muted" data-i18n="login.help"></p>
       <div id="googleButton"></div>
+      <p class="muted login-privacy" data-i18n="login.privacy"></p>
       <div id="loginMessage" class="message" role="status"></div>
     </section>
     <main id="appShell" class="wrap hidden">
@@ -155,6 +156,11 @@
         </div>
 
         <div class="result-actions">
+          <button id="downloadAnnotatedButton" class="icon-button" type="button" data-i18n-aria-label="results.download_image" data-i18n-title="results.download_image">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M5 19h14" />
+            </svg>
+          </button>
           <button id="viewJsonButton" type="button" data-i18n="results.view_json"></button>
         </div>
       </section>
@@ -218,7 +224,6 @@
             <button id="addToPackageButton" type="button" disabled data-i18n="training.add_to_package"></button>
           </div>
           <div id="trainingMessage" class="message" role="status"></div>
-          <div id="packageContents" class="package-contents hidden"></div>
           <div id="candidateGrid" class="candidate-grid"></div>
         </section>
         <section class="card"><h2 data-i18n="training.packages"></h2><div id="packageList" class="package-list"></div></section>
@@ -233,8 +238,50 @@
         <fieldset><legend data-i18n="candidate.tags"></legend><div id="candidateTags" class="tag-list"></div></fieldset>
         <label for="candidateReason" data-i18n="candidate.reason"></label>
         <textarea id="candidateReason" maxlength="2000"></textarea>
+        <div id="candidateMessage" class="message" role="status"></div>
         <div class="dialog-actions"><button type="submit" data-i18n="candidate.save"></button><button id="cancelCandidateButton" class="secondary-button" type="button" data-i18n="common.cancel"></button></div>
       </form>
+    </dialog>
+
+    <dialog id="editCandidateDialog" class="json-dialog" aria-labelledby="edit-candidate-title">
+      <form id="editCandidateForm">
+        <h2 id="edit-candidate-title" data-i18n="training.edit_title"></h2>
+        <fieldset><legend data-i18n="candidate.tags"></legend><div id="editCandidateTags" class="tag-list"></div></fieldset>
+        <label for="editCandidateReason" data-i18n="candidate.reason"></label>
+        <textarea id="editCandidateReason" maxlength="2000"></textarea>
+        <div id="editCandidateMessage" class="message" role="status"></div>
+        <div class="dialog-actions"><button type="submit" data-i18n="training.save_changes"></button><button id="cancelEditCandidateButton" class="secondary-button" type="button" data-i18n="common.cancel"></button></div>
+      </form>
+    </dialog>
+
+    <dialog id="candidateDownloadDialog" class="json-dialog candidate-download-dialog" aria-labelledby="candidate-download-title">
+      <h2 id="candidate-download-title" data-i18n="training.download_title"></h2>
+      <p class="muted" data-i18n="training.download_help"></p>
+      <div class="dialog-actions">
+        <button id="downloadCandidateOriginalButton" type="button" data-i18n="training.download_original"></button>
+        <button id="downloadCandidateMaskedButton" type="button" data-i18n="training.download_masked"></button>
+        <button id="cancelCandidateDownloadButton" class="secondary-button" type="button" data-i18n="common.cancel"></button>
+      </div>
+    </dialog>
+
+    <dialog id="packageContentsDialog" class="json-dialog package-contents-dialog" aria-labelledby="packageContentsTitle">
+      <div class="dialog-heading">
+        <h2 id="packageContentsTitle"></h2>
+        <div class="dialog-actions">
+          <button id="removeAllPackageImagesButton" class="danger-button hidden" type="button" data-i18n="training.remove_all"></button>
+          <button id="closePackageContentsButton" class="secondary-button" type="button" data-i18n="common.close"></button>
+        </div>
+      </div>
+      <div id="packageContentsList" class="package-contents-list"></div>
+    </dialog>
+
+    <dialog id="confirmationDialog" class="json-dialog confirmation-dialog" aria-labelledby="confirmationTitle">
+      <h2 id="confirmationTitle" data-i18n="common.confirmation_title"></h2>
+      <p id="confirmationMessage"></p>
+      <div class="dialog-actions">
+        <button id="confirmationConfirmButton" class="danger-button" type="button"></button>
+        <button id="confirmationCancelButton" class="secondary-button" type="button" data-i18n="common.cancel"></button>
+      </div>
     </dialog>
 
     <dialog id="imageDialog" class="image-dialog"><button id="closeImageButton" class="secondary-button" type="button" data-i18n="common.close"></button><div class="large-image-visual"><img id="largeImage" alt="" /><svg id="largeDetectionAreaOverlay" class="detection-area-overlay hidden" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><path class="detection-area-shade" fill-rule="evenodd"></path><polygon class="detection-area-boundary"></polygon></svg></div></dialog>
