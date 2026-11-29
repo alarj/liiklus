@@ -8,6 +8,9 @@
 # Local model artifacts
 models/
 
+# Codex conversation attachments
+.codex-attachments/
+
 # Python
 __pycache__/
 *.py[cod]

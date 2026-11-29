@@ -321,6 +321,12 @@ def test_zip_masking_changes_export_bytes_but_not_source_file(tmp_path: Path) ->
     np.testing.assert_array_equal(decoded[10, 17], (10, 20, 30))
 
 
+def test_training_classes_follow_package_profile_order() -> None:
+    profile = SimpleNamespace(class_codes=("car", "bus", "van-truck"))
+
+    assert traffic_app._training_classes_text(profile) == "car\nbus\nvan-truck\n"
+
+
 def test_manual_upload_marks_training_candidate_as_non_automatic(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

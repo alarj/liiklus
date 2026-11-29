@@ -2880,6 +2880,10 @@ def _encode_masked_training_image(
     return output.tobytes()
 
 
+def _training_classes_text(profile: CameraProfile) -> str:
+    return "".join(f"{class_code}\n" for class_code in profile.class_codes)
+
+
 @app.post("/api/training-packages/{package_id}/download")
 def download_training_package(
     package_id: str,
@@ -2900,7 +2904,7 @@ def download_training_package(
     temporary.close()
     try:
         with zipfile.ZipFile(temporary.name, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("classes.txt", "bus\ncar\ntram\n")
+            archive.writestr("classes.txt", _training_classes_text(profile))
             manifest_buffer = io.StringIO()
             writer = csv.writer(manifest_buffer)
             writer.writerow(
