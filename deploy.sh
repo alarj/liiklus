@@ -43,6 +43,12 @@ verify_proxy_path() {
 }
 
 if [ "$deployment_target" = "all" ] || [ "$deployment_target" = "api" ]; then
+    echo "Ehitan hostikontrolleri ja kvantimisworkeri image'id."
+    docker compose build controller quantization
+    echo "Loon seiskunud kvantimisworkeri konteineri."
+    docker compose --profile quantization create quantization
+    echo "Uuendan hostikontrolleri."
+    docker compose up --detach --no-deps controller
     echo "Ehitan API image'i."
     docker compose build api
     echo "Uuendan API konteineri."

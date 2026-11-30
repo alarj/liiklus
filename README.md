@@ -11,6 +11,7 @@ põhjal. Sisu on viimati ajakohastatud 28. novembril 2026.
 - [4. Kasutajate autentimine](#4-kasutajate-autentimine)
 - [5. API](#5-api)
 - [6. Git ja konteinerite käivitamine](#6-git-ja-konteinerite-käivitamine)
+- [6.1. V3 mudeli kvantimine](#61-v3-mudeli-kvantimine)
 - [7. Keskkonnamuutujad](#7-keskkonnamuutujad)
 - [8. Testid](#8-testid)
 - [9. Litsents](#9-litsents)
@@ -106,6 +107,22 @@ Konteinerite peatamine ja käivitamine ilma image'it vahetamata:
 docker compose stop api ui
 docker compose start api ui
 ```
+
+### 6.1. V3 mudeli kvantimine
+
+Pärnu mnt profiili `best v3.onnx` mudeli staatiliseks INT8-kvantimiseks on
+eraldi ühekordne konteiner. See ei kuulu tavapärase `docker compose up`
+käivituse hulka ega muuda API või UI image'it.
+
+```bash
+docker compose --profile quantization run --build --rm quantization
+```
+
+Tööriist valib kalibreerimispildid Oracle'i paki
+`2026-11-25 trammid, topeltmärked` seoste alusel, kasutab API-ga sama Pärnu mnt
+eeltöötlust ning kirjutab tulemuse faili `models/best v3 INT8.onnx`. Olemasolevat
+samanimelist väljundit vaikimisi üle ei kirjutata. Täpne tööplaan asub failis
+[`docs/v3-kvantimise-tööplaan.md`](docs/v3-kvantimise-tööplaan.md).
  
 ## 7. Keskkonnamuutujad
 

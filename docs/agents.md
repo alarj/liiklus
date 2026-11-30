@@ -140,6 +140,8 @@ Registrit tuleb täiendada kohe, kui projektile lisandub README, andmeskeem, API
 - [`deploy.sh`](../deploy.sh) — muudetud API või UI teenuse sihitud
   juurutamine ning healthcheck ja avaliku vaate kontroll.
 - [`Dockerfile`](../Dockerfile) — rakenduse Docker image'i ehitus.
+- [`Dockerfile.quantization`](../Dockerfile.quantization) — ainult Compose'i kvantimisprofiiliga käivitatava ühekordse mudelitööriista image.
+- [`tools/quantize_model.py`](../tools/quantize_model.py) — Pärnu mnt v3 mudeli staatiline INT8-kvantimine andmebaasi pakiviidetega valitud kalibreerimispiltidel.
 - [`.env.example`](../.env.example) — käituskeskkonna seadistuse näidis.
 - [`db/erd.md`](../db/erd.md) — Oracle'i aktiivõppe andmemudel, tabelid, seosed ja terviklusreeglid.
 - [`db/schema/001_core_schema.sql`](../db/schema/001_core_schema.sql) — Oracle'i skeemi loomise skript.
@@ -147,6 +149,7 @@ Registrit tuleb täiendada kohe, kui projektile lisandub README, andmeskeem, API
 - [`kaameraprofiilide-täiendusettepanek.md`](kaameraprofiilide-täiendusettepanek.md) — kaameraprofiilide, ROI-maskimise ja profiilipõhiste treeningandmete kinnitatud teostuskavand.
 - [`kaamerate-live-view-teostusplaan.md`](kaamerate-live-view-teostusplaan.md) — brauseripõhise kaameraseire, snapshot-vahenduse, pildimuutuse kontrolli ja Canvas-kuvamise kinnitatud teostuslahendus.
 - [`live-view-cache-ja-treeningukaadri-lahendus.md`](live-view-cache-ja-treeningukaadri-lahendus.md) — mitme live-vaataja jagatud tuvastuscache'i, single-flight'i, vaatajapõhiste puhaste kaadrite puhvrite ja live-kaadri treeningusse saatmise kinnitatud lahendus.
+- [`v3-kvantimise-tööplaan.md`](v3-kvantimise-tööplaan.md) — Pärnu mnt profiili v3 mudeli eraldi ühekordses konteineris staatilise INT8-kvantimise, kalibreerimisandmete valimise ning täpsuse ja kiiruse võrdlemise tööplaan.
 - [`rollioigused.md`](rollioigused.md) — `USER` ja `ADMIN` rollide õiguste, backendi kontrolli ning UI avavaate reeglid.
 - [`tests/test_app.py`](../tests/test_app.py) — automatiseeritud API ja eeltöötluse testid.
 - [`tests/test_ui_contract.py`](../tests/test_ui_contract.py) — UI staatilise lepingu testid.

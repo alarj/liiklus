@@ -8,6 +8,7 @@ services:
     user: "${API_UID:-1001}:${API_GID:-1001}"
     env_file:
       - .env
+      - .env.controller
     environment:
       ORACLE_CONFIG_DIR: /app/oracle-wallet
       ORACLE_WALLET_LOCATION: /app/oracle-wallet
@@ -26,6 +27,21 @@ services:
       start_period: 20s
     networks:
       - funo_net
+      - control_net
+
+  controller:
+    build:
+      context: .
+      dockerfile: Dockerfile.controller
+    container_name: liiklus-controller
+    env_file:
+      - .env
+      - .env.controller
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    networks:
+      - control_net
 
   ui:
     build:
@@ -61,7 +77,30 @@ services:
     networks:
       - funo_net
 
+  quantization:
+    build:
+      context: .
+      dockerfile: Dockerfile.quantization
+    profiles:
+      - quantization
+    container_name: liiklus-quantization
+    restart: "no"
+    user: "${QUANTIZATION_UID:-1001}:${QUANTIZATION_GID:-1001}"
+    env_file:
+      - .env
+    environment:
+      ORACLE_CONFIG_DIR: /app/oracle-wallet
+      ORACLE_WALLET_LOCATION: /app/oracle-wallet
+    volumes:
+      - ./models:/app/models
+      - ${ORACLE_CONFIG_DIR}:/app/oracle-wallet:ro
+      - ${TRAINING_POOL_DIR:-/srv/liiklus/training_pool}:${TRAINING_POOL_DIR:-/srv/liiklus/training_pool}:ro
+    networks:
+      - funo_net
+
 networks:
   funo_net:
     external: true
     name: funo_net
+  control_net:
+    internal: true

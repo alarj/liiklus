@@ -1,0 +1,21 @@
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    PIP_NO_CACHE_DIR=1 \
+    ORT_DISABLE_TELEMETRY=1
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt requirements-quantization.txt ./
+RUN pip install --no-cache-dir --requirement requirements-quantization.txt
+
+COPY app.py database.py ords_client.py quantization_worker.py ./
+COPY tools/quantize_model.py ./tools/quantize_model.py
+
+CMD ["python", "quantization_worker.py"]

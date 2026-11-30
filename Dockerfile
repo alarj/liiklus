@@ -16,7 +16,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --requirement requirements.txt
 
-COPY --chown=app:app app.py database.py ./
+COPY --chown=app:app app.py database.py ords_client.py ./
 
 USER app
 
@@ -34,6 +34,8 @@ RUN pip install --no-cache-dir --requirement requirements-test.txt
 COPY --chown=app:app tests ./tests
 COPY --chown=app:app ui ./ui
 COPY --chown=app:app db ./db
+COPY --chown=app:app controller.py quantization_worker.py ./
+COPY --chown=app:app tools ./tools
 
 USER app
 

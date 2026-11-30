@@ -6,6 +6,8 @@ CREATE SEQUENCE training_images_seq START WITH 1 INCREMENT BY 1 NOCACHE;
 CREATE SEQUENCE training_packages_seq START WITH 1 INCREMENT BY 1 NOCACHE;
 CREATE SEQUENCE training_package_images_seq START WITH 1 INCREMENT BY 1 NOCACHE;
 CREATE SEQUENCE training_package_downloads_seq START WITH 1 INCREMENT BY 1 NOCACHE;
+CREATE SEQUENCE models_seq START WITH 1 INCREMENT BY 1 NOCACHE;
+CREATE SEQUENCE camera_profile_models_seq START WITH 1 INCREMENT BY 1 NOCACHE;
 
 CREATE TABLE app_users (
     user_id NUMBER(19) DEFAULT app_users_seq.NEXTVAL NOT NULL,
@@ -173,6 +175,69 @@ CREATE UNIQUE INDEX training_packages_name_uq
 
 CREATE INDEX training_packages_profile_ix
     ON training_packages (camera_profile_id, created);
+
+CREATE TABLE models (
+    model_id NUMBER(19) DEFAULT models_seq.NEXTVAL NOT NULL,
+    filename VARCHAR2(500 CHAR) NOT NULL,
+    sha256 CHAR(64 CHAR),
+    precision VARCHAR2(30 CHAR) NOT NULL,
+    parent_model_id NUMBER(19),
+    training_package_id NUMBER(19),
+    ords_job_id NUMBER(19),
+    start_date DATE DEFAULT SYSDATE NOT NULL,
+    end_date DATE,
+    created TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+    last_updated TIMESTAMP,
+    CONSTRAINT models_pk PRIMARY KEY (model_id),
+    CONSTRAINT models_parent_fk FOREIGN KEY (parent_model_id)
+        REFERENCES models (model_id),
+    CONSTRAINT models_training_package_fk FOREIGN KEY (training_package_id)
+        REFERENCES training_packages (training_package_id)
+);
+
+CREATE UNIQUE INDEX models_active_filename_uq
+    ON models (
+        CASE WHEN end_date IS NULL THEN filename END
+    );
+
+CREATE INDEX models_parent_ix
+    ON models (parent_model_id);
+
+CREATE INDEX models_training_package_ix
+    ON models (training_package_id);
+
+CREATE INDEX models_ords_job_ix
+    ON models (ords_job_id);
+
+CREATE TABLE camera_profile_models (
+    camera_profile_model_id NUMBER(19)
+        DEFAULT camera_profile_models_seq.NEXTVAL NOT NULL,
+    camera_profile_id NUMBER(19) NOT NULL,
+    model_id NUMBER(19) NOT NULL,
+    sort_order NUMBER(10) DEFAULT 0 NOT NULL,
+    is_default NUMBER(1) DEFAULT 0 NOT NULL,
+    start_date DATE DEFAULT SYSDATE NOT NULL,
+    end_date DATE,
+    created TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+    last_updated TIMESTAMP,
+    CONSTRAINT camera_profile_models_pk PRIMARY KEY (camera_profile_model_id),
+    CONSTRAINT camera_profile_models_profile_fk FOREIGN KEY (camera_profile_id)
+        REFERENCES camera_profiles (camera_profile_id),
+    CONSTRAINT camera_profile_models_model_fk FOREIGN KEY (model_id)
+        REFERENCES models (model_id)
+);
+
+CREATE UNIQUE INDEX camera_profile_models_active_uq
+    ON camera_profile_models (
+        CASE WHEN end_date IS NULL THEN camera_profile_id END,
+        CASE WHEN end_date IS NULL THEN model_id END
+    );
+
+CREATE INDEX camera_profile_models_profile_ix
+    ON camera_profile_models (camera_profile_id, sort_order);
+
+CREATE INDEX camera_profile_models_model_ix
+    ON camera_profile_models (model_id);
 
 CREATE TABLE training_package_images (
     training_package_image_id NUMBER(19)
