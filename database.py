@@ -204,16 +204,393 @@ class OracleRepository:
                 """
             )
             profiles = _rows(cursor)
-        for profile in profiles:
-            for field_name in (
-                "model_files_json",
-                "vehicle_classes_json",
-                "roi_mask_json",
-            ):
-                profile[field_name] = _json_document(
-                    profile[field_name], field_name
+            for profile in profiles:
+                for field_name in (
+                    "model_files_json",
+                    "vehicle_classes_json",
+                    "roi_mask_json",
+                ):
+                    profile[field_name] = _json_document(
+                        profile[field_name], field_name
+                    )
+                cursor.execute(
+                    """
+                    SELECT m.filename, cpm.is_default
+                      FROM camera_profile_models cpm
+                      JOIN models m ON m.model_id = cpm.model_id
+                     WHERE cpm.camera_profile_id = :camera_profile_id
+                       AND cpm.end_date IS NULL
+                       AND m.end_date IS NULL
+                       AND m.sha256 IS NOT NULL
+                     ORDER BY cpm.sort_order, cpm.camera_profile_model_id
+                    """,
+                    {"camera_profile_id": profile["camera_profile_id"]},
                 )
+                registered_models = _rows(cursor)
+                if registered_models:
+                    profile["model_files_json"] = [
+                        str(item["filename"]) for item in registered_models
+                    ]
+                    defaults = [
+                        str(item["filename"])
+                        for item in registered_models
+                        if bool(item["is_default"])
+                    ]
+                    if len(defaults) != 1:
+                        raise RuntimeError(
+                            f"Camera profile {profile['profile_code']} must have "
+                            "exactly one active default model"
+                        )
+                    profile["default_model_filename"] = defaults[0]
+                else:
+                    profile["default_model_filename"] = profile["model_files_json"][0]
         return profiles
+
+    def active_model_filenames(self) -> set[str]:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT filename
+                  FROM models
+                 WHERE end_date IS NULL
+                """
+            )
+            return {str(row[0]) for row in cursor.fetchall()}
+
+    def quantization_model(self, model_id: int) -> dict[str, Any]:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT m.model_id, m.filename, m.sha256, m.precision,
+                       m.parent_model_id, m.training_package_id,
+                       m.ords_job_id, m.created, m.last_updated, m.end_date,
+                       tp.camera_profile_id
+                  FROM models m
+                  JOIN training_packages tp
+                    ON tp.training_package_id = m.training_package_id
+                 WHERE m.model_id = :model_id
+                   AND m.precision = 'INT8'
+                """,
+                {"model_id": model_id},
+            )
+            row = _row(cursor, cursor.fetchone())
+        if row is None:
+            raise NotFoundError("Quantized model not found")
+        return row
+
+    def list_quantization_models(self, camera_profile_id: int) -> list[dict[str, Any]]:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT m.model_id, m.filename, m.sha256, m.precision,
+                       m.parent_model_id, m.training_package_id, m.ords_job_id,
+                       m.created, cpm.sort_order, cpm.is_default,
+                       parent.filename AS parent_filename,
+                       tp.public_id AS training_package_public_id,
+                       tp.package_name
+                  FROM camera_profile_models cpm
+                  JOIN models m ON m.model_id = cpm.model_id
+                  LEFT JOIN models parent ON parent.model_id = m.parent_model_id
+                  LEFT JOIN training_packages tp
+                    ON tp.training_package_id = m.training_package_id
+                 WHERE cpm.camera_profile_id = :camera_profile_id
+                   AND cpm.end_date IS NULL
+                   AND m.end_date IS NULL
+                   AND m.sha256 IS NOT NULL
+                 ORDER BY cpm.sort_order, cpm.camera_profile_model_id
+                """,
+                {"camera_profile_id": camera_profile_id},
+            )
+            models = _rows(cursor)
+            source_ids = [
+                int(item["model_id"])
+                for item in models
+                if str(item["precision"]).upper() == "FP32"
+            ]
+            children: dict[int, list[dict[str, Any]]] = {
+                model_id: [] for model_id in source_ids
+            }
+            if source_ids:
+                binds = {f"source_{index}": value for index, value in enumerate(source_ids)}
+                placeholders = ", ".join(f":{name}" for name in binds)
+                cursor.execute(
+                    f"""
+                    SELECT m.model_id, m.filename, m.sha256, m.precision,
+                           m.parent_model_id, m.training_package_id,
+                           m.ords_job_id, m.created, tp.public_id AS
+                           training_package_public_id, tp.package_name
+                      FROM models m
+                      JOIN training_packages tp
+                        ON tp.training_package_id = m.training_package_id
+                     WHERE m.parent_model_id IN ({placeholders})
+                       AND m.end_date IS NULL
+                       AND tp.camera_profile_id = :camera_profile_id
+                     ORDER BY m.created, m.model_id
+                    """,
+                    {**binds, "camera_profile_id": camera_profile_id},
+                )
+                for child in _rows(cursor):
+                    children[int(child["parent_model_id"])].append(child)
+        for model in models:
+            model["derived_models"] = children.get(int(model["model_id"]), [])
+        return models
+
+    def reserve_quantized_model(
+        self,
+        *,
+        camera_profile_id: int,
+        source_model_id: int,
+        training_package_public_id: str,
+        output_filename: str,
+    ) -> dict[str, Any]:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT m.model_id, m.filename, m.sha256, m.precision
+                  FROM models m
+                  JOIN camera_profile_models cpm ON cpm.model_id = m.model_id
+                 WHERE m.model_id = :model_id
+                   AND m.end_date IS NULL
+                   AND m.sha256 IS NOT NULL
+                   AND cpm.camera_profile_id = :camera_profile_id
+                   AND cpm.end_date IS NULL
+                 FOR UPDATE OF m.model_id
+                """,
+                {
+                    "model_id": source_model_id,
+                    "camera_profile_id": camera_profile_id,
+                },
+            )
+            source = _row(cursor, cursor.fetchone())
+            if source is None:
+                raise NotFoundError("Source model is not registered for this profile")
+            if str(source["precision"]).upper() != "FP32":
+                raise ConflictError("Only FP32 models can be quantized")
+            cursor.execute(
+                """
+                SELECT training_package_id, public_id, package_name,
+                       camera_profile_id
+                  FROM training_packages tp
+                 WHERE public_id = :public_id AND end_date IS NULL
+                 FOR UPDATE OF tp.training_package_id
+                """,
+                {"public_id": training_package_public_id},
+            )
+            package = _row(cursor, cursor.fetchone())
+            if package is None:
+                raise NotFoundError("Training package not found")
+            if int(package["camera_profile_id"]) != camera_profile_id:
+                raise ConflictError("Training package belongs to another profile")
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                  FROM training_package_images
+                 WHERE training_package_id = :training_package_id
+                   AND end_date IS NULL
+                """,
+                {"training_package_id": package["training_package_id"]},
+            )
+            image_count = int(cursor.fetchone()[0])
+            if image_count < 1:
+                raise ConflictError("Training package is empty")
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                  FROM models
+                 WHERE parent_model_id = :parent_model_id
+                   AND sha256 IS NULL
+                   AND end_date IS NULL
+                """,
+                {"parent_model_id": source_model_id},
+            )
+            if int(cursor.fetchone()[0]) > 0:
+                raise ConflictError("This source model already has a pending quantization")
+            output = cursor.var(int)
+            try:
+                cursor.execute(
+                    """
+                    INSERT INTO models (
+                        filename, precision, parent_model_id,
+                        training_package_id
+                    ) VALUES (
+                        :filename, 'INT8', :parent_model_id,
+                        :training_package_id
+                    ) RETURNING model_id INTO :output
+                    """,
+                    {
+                        "filename": output_filename,
+                        "parent_model_id": source_model_id,
+                        "training_package_id": package["training_package_id"],
+                        "output": output,
+                    },
+                )
+            except Exception as exc:
+                connection.rollback()
+                if "ORA-00001" in str(exc):
+                    raise ConflictError("Output model name is already reserved") from exc
+                raise
+            model_id = _returning_number(output)
+            connection.commit()
+        return {
+            "model_id": model_id,
+            "filename": output_filename,
+            "source_model_id": int(source["model_id"]),
+            "source_filename": str(source["filename"]),
+            "training_package_id": int(package["training_package_id"]),
+            "training_package_public_id": str(package["public_id"]),
+            "training_package_name": str(package["package_name"]),
+            "image_count": image_count,
+        }
+
+    def bind_quantization_job(self, model_id: int, ords_job_id: int) -> None:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE models
+                   SET ords_job_id = :ords_job_id,
+                       last_updated = SYSTIMESTAMP
+                 WHERE model_id = :model_id
+                   AND end_date IS NULL
+                   AND sha256 IS NULL
+                   AND (ords_job_id IS NULL OR ords_job_id = :ords_job_id)
+                """,
+                {"model_id": model_id, "ords_job_id": ords_job_id},
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                raise ConflictError("Quantization job does not match the model reservation")
+            connection.commit()
+
+    def close_model_reservation(self, model_id: int) -> None:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE models
+                   SET end_date = SYSDATE,
+                       last_updated = SYSTIMESTAMP
+                 WHERE model_id = :model_id
+                   AND end_date IS NULL
+                   AND sha256 IS NULL
+                """,
+                {"model_id": model_id},
+            )
+            connection.commit()
+
+    def quantization_context(self, model_id: int) -> dict[str, Any]:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT target.model_id, target.filename, target.ords_job_id,
+                       target.parent_model_id, source.filename AS source_filename,
+                       source.sha256 AS source_sha256,
+                       source.precision AS source_precision,
+                       tp.training_package_id, tp.public_id AS package_public_id,
+                       tp.package_name, tp.camera_profile_id,
+                       cp.profile_code, cp.roi_mask_json,
+                       cp.vehicle_classes_json, cp.default_confidence,
+                       (SELECT COUNT(*) FROM training_package_images tpi
+                         WHERE tpi.training_package_id = tp.training_package_id
+                           AND tpi.end_date IS NULL) AS image_count
+                  FROM models target
+                  JOIN models source ON source.model_id = target.parent_model_id
+                  JOIN training_packages tp
+                    ON tp.training_package_id = target.training_package_id
+                  JOIN camera_profiles cp
+                    ON cp.camera_profile_id = tp.camera_profile_id
+                  JOIN camera_profile_models cpm
+                    ON cpm.camera_profile_id = cp.camera_profile_id
+                   AND cpm.model_id = source.model_id
+                 WHERE target.model_id = :model_id
+                   AND target.end_date IS NULL
+                   AND target.sha256 IS NULL
+                   AND target.precision = 'INT8'
+                   AND source.end_date IS NULL
+                   AND source.sha256 IS NOT NULL
+                   AND source.precision = 'FP32'
+                   AND tp.end_date IS NULL
+                   AND cp.end_date IS NULL
+                   AND cpm.end_date IS NULL
+                """,
+                {"model_id": model_id},
+            )
+            context = _row(cursor, cursor.fetchone())
+        if context is None:
+            raise NotFoundError("Active quantization reservation not found")
+        context["roi_mask_json"] = _json_document(
+            context["roi_mask_json"], "roi_mask_json"
+        )
+        context["vehicle_classes_json"] = _json_document(
+            context["vehicle_classes_json"], "vehicle_classes_json"
+        )
+        return context
+
+    def has_pending_quantizations(self) -> bool:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                  FROM models
+                 WHERE precision = 'INT8'
+                   AND sha256 IS NULL
+                   AND ords_job_id IS NOT NULL
+                   AND end_date IS NULL
+                """
+            )
+            return int(cursor.fetchone()[0]) > 0
+
+    def finalize_quantized_model(self, model_id: int, sha256: str) -> None:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT target.training_package_id, tp.camera_profile_id
+                  FROM models target
+                  JOIN training_packages tp
+                    ON tp.training_package_id = target.training_package_id
+                 WHERE target.model_id = :model_id
+                   AND target.end_date IS NULL
+                   AND target.sha256 IS NULL
+                 FOR UPDATE OF target.model_id
+                """,
+                {"model_id": model_id},
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise ConflictError("Quantization reservation is no longer active")
+            camera_profile_id = int(row[1])
+            cursor.execute(
+                """
+                UPDATE models
+                   SET sha256 = :sha256,
+                       last_updated = SYSTIMESTAMP
+                 WHERE model_id = :model_id
+                """,
+                {"model_id": model_id, "sha256": sha256},
+            )
+            cursor.execute(
+                """
+                SELECT COALESCE(MAX(sort_order), 0) + 10
+                  FROM camera_profile_models
+                 WHERE camera_profile_id = :camera_profile_id
+                   AND end_date IS NULL
+                """,
+                {"camera_profile_id": camera_profile_id},
+            )
+            sort_order = int(cursor.fetchone()[0])
+            cursor.execute(
+                """
+                INSERT INTO camera_profile_models (
+                    camera_profile_id, model_id, sort_order, is_default
+                ) VALUES (
+                    :camera_profile_id, :model_id, :sort_order, 0
+                )
+                """,
+                {
+                    "camera_profile_id": camera_profile_id,
+                    "model_id": model_id,
+                    "sort_order": sort_order,
+                },
+            )
+            connection.commit()
 
     def training_history(
         self, source_sha256: str, camera_profile_id: int

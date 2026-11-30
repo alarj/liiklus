@@ -23,7 +23,7 @@ from onnxruntime.quantization import (
 )
 from onnxruntime.quantization.shape_inference import quant_pre_process
 
-from app import _decode_and_prepare, _encoded_image_dimensions
+from app import Detector, RoiMask, _decode_and_prepare, _encoded_image_dimensions, _roi_mask
 from database import OracleRepository
 
 
@@ -72,7 +72,13 @@ def _calibration_images(
     package_name: str,
     profile_code: str,
     expected_count: int,
-) -> tuple[dict[str, Any], list[CalibrationImage]]:
+) -> tuple[
+    dict[str, Any],
+    list[CalibrationImage],
+    RoiMask | None,
+    tuple[str, ...],
+    float,
+]:
     packages = [
         package
         for package in repository.list_training_packages()
@@ -103,11 +109,6 @@ def _calibration_images(
         raise RuntimeError(
             f"Training package {package_name!r} does not belong to profile {profile_code!r}"
         )
-    if profile["roi_mask_json"] is not None:
-        raise RuntimeError(
-            f"Profile {profile_code!r} has an ROI mask; this tool expects the unmasked Pärnu profile"
-        )
-
     snapshot = repository.package_export_snapshot(str(package["public_id"]))
     items = snapshot["items"]
     if len(items) != expected_count:
@@ -127,10 +128,61 @@ def _calibration_images(
                 media_type=str(item["stored_media_type"]),
             )
         )
-    return package, images
+    raw_classes = profile["vehicle_classes_json"]
+    class_names = tuple(
+        str(item["code"])
+        for item in sorted(raw_classes, key=lambda item: int(item["model_index"]))
+    )
+    return (
+        package,
+        images,
+        _roi_mask(profile["roi_mask_json"], profile_code),
+        class_names,
+        float(profile["default_confidence"]),
+    )
 
 
-def _tensor(image: CalibrationImage, model_width: int, model_height: int) -> np.ndarray:
+def calibration_images_for_context(
+    repository: OracleRepository,
+    training_root: Path,
+    context: dict[str, Any],
+) -> tuple[dict[str, Any], list[CalibrationImage], RoiMask | None]:
+    package = repository.get_training_package(str(context["package_public_id"]))
+    expected_count = int(context["image_count"])
+    if int(package["camera_profile_id"]) != int(context["camera_profile_id"]):
+        raise RuntimeError("Training package and camera profile do not match")
+    snapshot = repository.package_export_snapshot(str(package["public_id"]))
+    items = snapshot["items"]
+    if len(items) != expected_count or expected_count < 1:
+        raise RuntimeError(
+            f"Training package snapshot contains {len(items)} images; "
+            f"expected {expected_count}"
+        )
+    images: list[CalibrationImage] = []
+    for item in items:
+        if item["end_date"] is not None:
+            raise RuntimeError(
+                f"Training image {item['public_id']} is inactive in the calibration package"
+            )
+        images.append(
+            CalibrationImage(
+                path=_inside(training_root, str(item["image_relative_path"])),
+                media_type=str(item["stored_media_type"]),
+            )
+        )
+    return (
+        package,
+        images,
+        _roi_mask(context["roi_mask_json"], str(context["profile_code"])),
+    )
+
+
+def _tensor(
+    image: CalibrationImage,
+    model_width: int,
+    model_height: int,
+    roi_mask: RoiMask | None,
+) -> np.ndarray:
     data = image.path.read_bytes()
     width, height = _encoded_image_dimensions(data, image.media_type)
     return _decode_and_prepare(
@@ -139,7 +191,7 @@ def _tensor(image: CalibrationImage, model_width: int, model_height: int) -> np.
         height,
         model_width,
         model_height,
-        None,
+        roi_mask,
     ).tensor
 
 
@@ -150,11 +202,13 @@ class ImageCalibrationReader(CalibrationDataReader):
         input_name: str,
         model_width: int,
         model_height: int,
+        roi_mask: RoiMask | None,
     ) -> None:
         self.images = images
         self.input_name = input_name
         self.model_width = model_width
         self.model_height = model_height
+        self.roi_mask = roi_mask
         self.index = 0
 
     def get_next(self) -> dict[str, np.ndarray] | None:
@@ -163,7 +217,9 @@ class ImageCalibrationReader(CalibrationDataReader):
         image = self.images[self.index]
         self.index += 1
         return {
-            self.input_name: _tensor(image, self.model_width, self.model_height)
+            self.input_name: _tensor(
+                image, self.model_width, self.model_height, self.roi_mask
+            )
         }
 
     def rewind(self) -> None:
@@ -204,7 +260,10 @@ def _validate_quantized_model(
     source_session: ort.InferenceSession,
     quantized_path: Path,
     images: list[CalibrationImage],
-) -> tuple[ort.InferenceSession, int, int, float, float]:
+    roi_mask: RoiMask | None,
+    class_names: tuple[str, ...],
+    confidence_threshold: float,
+) -> tuple[ort.InferenceSession, int, int, float, float, int, int]:
     model = onnx.load(str(quantized_path))
     onnx.checker.check_model(model)
     qdq_nodes = sum(
@@ -258,8 +317,15 @@ def _validate_quantized_model(
     source_output_names = [item.name for item in source_session.get_outputs()]
     source_class_max = 0.0
     quantized_class_max = 0.0
+    source_detection_count = 0
+    quantized_detection_count = 0
     for image in images:
-        tensor = _tensor(image, model_width, model_height)
+        data = image.path.read_bytes()
+        width, height = _encoded_image_dimensions(data, image.media_type)
+        prepared = _decode_and_prepare(
+            data, width, height, model_width, model_height, roi_mask
+        )
+        tensor = prepared.tensor
         source_outputs_for_image = source_session.run(
             source_output_names,
             {source_input_name: tensor},
@@ -287,6 +353,24 @@ def _validate_quantized_model(
                 f"Quantization collapsed all class scores for {image.path.name}: "
                 f"source max {current_source_max}, quantized max {current_quantized_max}"
             )
+        source_detection_count += len(
+            Detector._postprocess(
+                source_output,
+                prepared,
+                class_names,
+                confidence_threshold,
+                None,
+            )
+        )
+        quantized_detection_count += len(
+            Detector._postprocess(
+                quantized_output,
+                prepared,
+                class_names,
+                confidence_threshold,
+                None,
+            )
+        )
     if source_class_max > 0.0 and quantized_class_max <= 0.0:
         raise RuntimeError("Quantization collapsed all model class scores to zero")
     return (
@@ -295,7 +379,119 @@ def _validate_quantized_model(
         len(images),
         source_class_max,
         quantized_class_max,
+        source_detection_count,
+        quantized_detection_count,
     )
+
+
+def quantize_reserved_model(
+    context: dict[str, Any],
+    repository: OracleRepository,
+    model_dir: Path,
+    training_root: Path,
+) -> dict[str, Any]:
+    started_at = datetime.now(timezone.utc)
+    source_path = _model_path(model_dir, str(context["source_filename"]))
+    output_path = _model_path(model_dir, str(context["filename"]))
+    if not source_path.is_file():
+        raise RuntimeError(f"Source model is missing: {source_path}")
+    if output_path.exists():
+        raise RuntimeError(f"Output model already exists: {output_path}")
+    source_sha256 = _sha256(source_path)
+    if source_sha256 != str(context["source_sha256"]):
+        raise RuntimeError("Source model checksum does not match the model registry")
+
+    raw_classes = context["vehicle_classes_json"]
+    if not isinstance(raw_classes, list) or not raw_classes:
+        raise RuntimeError("Camera profile has no vehicle classes")
+    class_names = tuple(
+        str(item["code"])
+        for item in sorted(raw_classes, key=lambda item: int(item["model_index"]))
+    )
+    confidence_threshold = float(context["default_confidence"])
+    source_session = ort.InferenceSession(
+        str(source_path), providers=["CPUExecutionProvider"]
+    )
+    input_name, model_width, model_height = _fixed_image_shape(source_session)
+    output_nodes_to_exclude = _output_nodes_to_exclude(source_path)
+    package, images, roi_mask = calibration_images_for_context(
+        repository, training_root, context
+    )
+
+    temporary_output = model_dir / f".{output_path.name}.{uuid.uuid4().hex}.tmp"
+    preprocessed_path = Path("/tmp") / f"preprocessed-{uuid.uuid4().hex}.onnx"
+    try:
+        quant_pre_process(
+            str(source_path),
+            str(preprocessed_path),
+            skip_symbolic_shape=True,
+        )
+        reader = ImageCalibrationReader(
+            images,
+            input_name,
+            model_width,
+            model_height,
+            roi_mask,
+        )
+        quantize_static(
+            model_input=str(preprocessed_path),
+            model_output=str(temporary_output),
+            calibration_data_reader=reader,
+            quant_format=QuantFormat.QDQ,
+            activation_type=QuantType.QInt8,
+            weight_type=QuantType.QInt8,
+            calibrate_method=CalibrationMethod.MinMax,
+            nodes_to_exclude=output_nodes_to_exclude,
+        )
+        (
+            _,
+            qdq_nodes,
+            validated_images,
+            source_class_max,
+            quantized_class_max,
+            source_detection_count,
+            quantized_detection_count,
+        ) = _validate_quantized_model(
+            source_session,
+            temporary_output,
+            images,
+            roi_mask,
+            class_names,
+            confidence_threshold,
+        )
+        if _sha256(source_path) != source_sha256:
+            raise RuntimeError("Source model changed during quantization")
+        os.replace(temporary_output, output_path)
+    finally:
+        temporary_output.unlink(missing_ok=True)
+        preprocessed_path.unlink(missing_ok=True)
+
+    finished_at = datetime.now(timezone.utc)
+    return {
+        "source_model": source_path.name,
+        "source_sha256": source_sha256,
+        "source_size_bytes": source_path.stat().st_size,
+        "output_model": output_path.name,
+        "output_sha256": _sha256(output_path),
+        "output_size_bytes": output_path.stat().st_size,
+        "package_id": str(package["public_id"]),
+        "package_name": str(package["package_name"]),
+        "calibration_images": len(images),
+        "validated_images": validated_images,
+        "qdq_nodes": qdq_nodes,
+        "excluded_output_nodes": output_nodes_to_exclude,
+        "source_class_max": source_class_max,
+        "quantized_class_max": quantized_class_max,
+        "confidence_threshold": confidence_threshold,
+        "source_detection_count": source_detection_count,
+        "quantized_detection_count": quantized_detection_count,
+        "input": [1, 3, model_height, model_width],
+        "outputs": [item.shape for item in source_session.get_outputs()],
+        "onnxruntime_version": ort.__version__,
+        "onnx_version": onnx.__version__,
+        "started_at": started_at.isoformat(),
+        "finished_at": finished_at.isoformat(),
+    }
 
 
 def _arguments() -> argparse.Namespace:
@@ -338,7 +534,7 @@ def main() -> int:
 
     repository = OracleRepository.from_env()
     try:
-        package, images = _calibration_images(
+        package, images, roi_mask, class_names, confidence_threshold = _calibration_images(
             repository,
             training_root,
             args.package_name,
@@ -361,6 +557,7 @@ def main() -> int:
             input_name,
             model_width,
             model_height,
+            roi_mask,
         )
         quantize_static(
             model_input=str(preprocessed_path),
@@ -378,7 +575,16 @@ def main() -> int:
             validated_images,
             source_class_max,
             quantized_class_max,
-        ) = _validate_quantized_model(source_session, temporary_output, images)
+            source_detection_count,
+            quantized_detection_count,
+        ) = _validate_quantized_model(
+            source_session,
+            temporary_output,
+            images,
+            roi_mask,
+            class_names,
+            confidence_threshold,
+        )
         if _sha256(source_path) != source_sha256:
             raise RuntimeError("Source model changed during quantization")
         os.replace(temporary_output, output_path)
@@ -402,6 +608,9 @@ def main() -> int:
         "excluded_output_nodes": output_nodes_to_exclude,
         "source_class_max": source_class_max,
         "quantized_class_max": quantized_class_max,
+        "confidence_threshold": confidence_threshold,
+        "source_detection_count": source_detection_count,
+        "quantized_detection_count": quantized_detection_count,
         "input": [1, 3, model_height, model_width],
         "outputs": [item.shape for item in source_session.get_outputs()],
         "onnxruntime_version": ort.__version__,

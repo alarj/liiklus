@@ -44,6 +44,11 @@ const state = {
   confirmationResolver: null,
   liveCandidateTarget: null,
   handlingUnauthorized: false,
+  quantization: {
+    overview: null,
+    activeModelId: null,
+    pollTimer: null,
+  },
   live: {
     running: false,
     busy: false,
@@ -123,6 +128,12 @@ function bindEvents() {
   elements.analysisTab.addEventListener("click", () => switchView("analysis"));
   elements.liveTab.addEventListener("click", () => switchView("live"));
   elements.trainingTab.addEventListener("click", () => switchView("training"));
+  elements.settingsTab.addEventListener("click", () => switchView("settings"));
+  elements.settingsProfileSelect.addEventListener("change", () => loadQuantizationOverview());
+  elements.quantizationModelSelect.addEventListener("change", updateQuantizationSelection);
+  elements.quantizationPackageSelect.addEventListener("change", updateQuantizationSelection);
+  elements.startQuantizationButton.addEventListener("click", startQuantization);
+  elements.restartApiButton.addEventListener("click", restartApi);
   elements.trainingProfileSelect.addEventListener("change", handleTrainingProfileChange);
   elements.liveProfileSelect.addEventListener("change", handleLiveProfileChange);
   elements.liveIntervalInput.addEventListener("keydown", preventInvalidLiveIntervalKey);
@@ -137,7 +148,7 @@ function bindEvents() {
   elements.packageCreateForm.addEventListener("submit", createPackage);
   elements.addToPackageButton.addEventListener("click", addSelectedToPackage);
   elements.packageSelect.addEventListener("change", updateAddButton);
-  window.addEventListener("beforeunload", () => { stopLiveTimers(); stopLiveHeartbeat(); revokePreviewUrl(); });
+  window.addEventListener("beforeunload", () => { stopLiveTimers(); stopLiveHeartbeat(); stopQuantizationPolling(); revokePreviewUrl(); });
 }
 
 async function loadTranslations() {
@@ -212,6 +223,7 @@ async function loadCurrentUser() {
   renderQuickTags(state.user.training_quick_tags || []);
   renderProfiles(state.user.camera_profiles || [], state.user.default_camera_profile);
   renderTrainingProfiles(state.user.camera_profiles || [], state.user.default_camera_profile);
+  renderSettingsProfiles(state.user.camera_profiles || [], state.user.default_camera_profile);
   configureCrossClassDedup();
   renderLiveProfiles(state.user.camera_profiles || []);
 }
@@ -241,6 +253,17 @@ function renderTrainingProfiles(profiles, defaultProfile) {
     elements.trainingProfileSelect.append(option);
   });
   elements.trainingProfileSelect.value = defaultProfile;
+}
+
+function renderSettingsProfiles(profiles, defaultProfile) {
+  elements.settingsProfileSelect.replaceChildren();
+  profiles.forEach((profile) => {
+    const option = document.createElement("option");
+    option.value = profile.code;
+    option.textContent = profile.name;
+    elements.settingsProfileSelect.append(option);
+  });
+  elements.settingsProfileSelect.value = defaultProfile;
 }
 
 function profileDefaultConfidence() {
@@ -651,6 +674,7 @@ function isAdmin() { return state.user?.role === "ADMIN"; }
 function configureRoleAccess() {
   const admin = isAdmin();
   elements.trainingTab.classList.toggle("hidden", !admin);
+  elements.settingsTab.classList.toggle("hidden", !admin);
   elements.candidateButton.classList.toggle("hidden", !admin);
   if (!admin) elements.liveCandidateButton.classList.add("hidden");
 }
@@ -658,6 +682,7 @@ function configureRoleAccess() {
 async function logout() {
   stopLiveMonitoring(false);
   stopLiveHeartbeat();
+  stopQuantizationPolling();
   await apiRequest("/auth/logout", { method: "POST" });
   state.user = null; state.csrfToken = null;
   await showLogin();
@@ -900,18 +925,184 @@ async function saveCandidate(event) {
 }
 
 function switchView(view) {
-  if (view === "training" && !isAdmin()) view = "live";
+  if (["training", "settings"].includes(view) && !isAdmin()) view = "live";
   const analysis = view === "analysis";
   const live = view === "live";
   const training = view === "training";
+  const settings = view === "settings";
   if (!live && state.live.running) stopLiveMonitoring();
   elements.analysisView.classList.toggle("hidden", !analysis);
   elements.liveView.classList.toggle("hidden", !live);
   elements.trainingView.classList.toggle("hidden", !training);
+  elements.settingsView.classList.toggle("hidden", !settings);
   elements.analysisTab.classList.toggle("is-active", analysis);
   elements.liveTab.classList.toggle("is-active", live);
   elements.trainingTab.classList.toggle("is-active", training);
+  elements.settingsTab.classList.toggle("is-active", settings);
   if (training) loadTrainingData();
+  if (settings) loadQuantizationOverview();
+}
+
+async function loadQuantizationOverview(silent = false) {
+  if (!isAdmin()) return;
+  const profile = encodeURIComponent(elements.settingsProfileSelect.value);
+  try {
+    const overview = await apiRequest(`/admin/quantization?profile=${profile}`, { silent });
+    state.quantization.overview = overview;
+    renderQuantizationOverview();
+  } catch (error) {
+    showMessage(elements.settingsMessage, error.message, true);
+  }
+}
+
+function renderQuantizationOverview() {
+  const overview = state.quantization.overview;
+  const previousModel = elements.quantizationModelSelect.value;
+  const previousPackage = elements.quantizationPackageSelect.value;
+  elements.quantizationModelSelect.replaceChildren();
+  (overview?.models || []).filter((model) => model.precision === "FP32").forEach((model) => {
+    const option = document.createElement("option");
+    option.value = String(model.model_id);
+    option.textContent = model.filename;
+    elements.quantizationModelSelect.append(option);
+  });
+  elements.quantizationPackageSelect.replaceChildren();
+  (overview?.training_packages || []).filter((item) => Number(item.image_count) > 0).forEach((item) => {
+    const option = document.createElement("option");
+    option.value = item.id;
+    option.textContent = `${item.name} (${item.image_count})`;
+    elements.quantizationPackageSelect.append(option);
+  });
+  if ([...elements.quantizationModelSelect.options].some((item) => item.value === previousModel)) elements.quantizationModelSelect.value = previousModel;
+  if ([...elements.quantizationPackageSelect.options].some((item) => item.value === previousPackage)) elements.quantizationPackageSelect.value = previousPackage;
+  updateQuantizationSelection();
+}
+
+function selectedQuantizationModel() {
+  return (state.quantization.overview?.models || []).find(
+    (model) => String(model.model_id) === elements.quantizationModelSelect.value,
+  ) || null;
+}
+
+function proposedQuantizedFilename(model) {
+  if (!model) return "—";
+  const stem = model.filename.replace(/\.onnx$/i, "");
+  const used = new Set((model.derived_models || []).map((item) => item.filename));
+  let version = 1;
+  while (true) {
+    const suffix = version === 1 ? "" : `v${version}`;
+    const candidate = `${stem} INT8${suffix}.onnx`;
+    if (!used.has(candidate)) return candidate;
+    version += 1;
+  }
+}
+
+function updateQuantizationSelection() {
+  const model = selectedQuantizationModel();
+  elements.quantizationOutputName.textContent = proposedQuantizedFilename(model);
+  elements.startQuantizationButton.disabled = !model || !elements.quantizationPackageSelect.value;
+  elements.derivedModels.replaceChildren();
+  const title = document.createElement("strong");
+  title.textContent = translate("settings.derived_models");
+  elements.derivedModels.append(title);
+  const derived = model?.derived_models || [];
+  if (!derived.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = translate("settings.no_derived_models");
+    elements.derivedModels.append(empty);
+    return;
+  }
+  const list = document.createElement("ul");
+  derived.forEach((item) => {
+    const row = document.createElement("li");
+    const statusValue = item.job_status?.status || (item.sha256 ? "SUCCEEDED" : "QUEUED");
+    row.textContent = `${item.filename} — ${statusValue}`;
+    list.append(row);
+  });
+  elements.derivedModels.append(list);
+}
+
+async function startQuantization() {
+  const model = selectedQuantizationModel();
+  if (!model || !elements.quantizationPackageSelect.value) return;
+  elements.startQuantizationButton.disabled = true;
+  showMessage(elements.settingsMessage, translate("settings.registering"));
+  try {
+    const result = await apiRequest("/admin/quantization", {
+      method: "POST",
+      body: JSON.stringify({
+        profile: elements.settingsProfileSelect.value,
+        source_model_id: Number(model.model_id),
+        training_package_id: elements.quantizationPackageSelect.value,
+      }),
+    });
+    state.quantization.activeModelId = result.model_id;
+    showMessage(
+      elements.settingsMessage,
+      result.worker_started
+        ? translate("settings.queued", { filename: result.filename })
+        : translate("settings.queued_worker_warning", { filename: result.filename }),
+      !result.worker_started,
+    );
+    scheduleQuantizationPoll(1000);
+    await loadQuantizationOverview(true);
+  } catch (error) {
+    showMessage(elements.settingsMessage, error.message, true);
+    updateQuantizationSelection();
+  }
+}
+
+function stopQuantizationPolling() {
+  if (state.quantization.pollTimer) clearTimeout(state.quantization.pollTimer);
+  state.quantization.pollTimer = null;
+}
+
+function scheduleQuantizationPoll(delay = 10000) {
+  stopQuantizationPolling();
+  state.quantization.pollTimer = setTimeout(pollQuantization, delay);
+}
+
+async function pollQuantization() {
+  const modelId = state.quantization.activeModelId;
+  if (!modelId || !isAdmin()) return;
+  try {
+    const result = await apiRequest(`/admin/quantization/${modelId}`, { silent: true });
+    const jobStatus = result.job?.status || (result.model?.sha256 ? "SUCCEEDED" : "QUEUED");
+    showMessage(elements.settingsMessage, translate("settings.status", { status: jobStatus }));
+    if (["SUCCEEDED", "FAILED", "INTERRUPTED", "UNKNOWN"].includes(jobStatus)) {
+      state.quantization.activeModelId = null;
+      stopQuantizationPolling();
+      await loadQuantizationOverview(true);
+      return;
+    }
+  } catch (_) {
+    // Ajutine võrgu- või taaskäivituse viga ei lõpeta oleku küsimist.
+  }
+  scheduleQuantizationPoll();
+}
+
+async function restartApi() {
+  elements.restartApiButton.disabled = true;
+  showMessage(elements.settingsMessage, translate("settings.restarting_api"));
+  try {
+    await apiRequest("/admin/restart-api", { method: "POST" });
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      try {
+        const response = await nativeFetch(`${API_BASE_PATH}/health`, { credentials: "same-origin" });
+        if (response.ok) {
+          showMessage(elements.settingsMessage, translate("settings.api_restarted"));
+          return;
+        }
+      } catch (_) { /* API käivitub */ }
+    }
+    throw new Error(translate("settings.api_restart_timeout"));
+  } catch (error) {
+    showMessage(elements.settingsMessage, error.message, true);
+  } finally {
+    elements.restartApiButton.disabled = false;
+  }
 }
 
 async function refreshTrainingCount() {

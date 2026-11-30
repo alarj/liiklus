@@ -47,6 +47,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
 from database import ConflictError, NotFoundError, OracleRepository, User
+from ords_client import OrdsClient, OrdsError, OrdsSettings
 
 
 def _model_confidence_from_environment() -> float:
@@ -148,6 +149,12 @@ class PackageImagesRequest(BaseModel):
     image_ids: list[str] = Field(min_length=1)
 
 
+class QuantizationCreateRequest(BaseModel):
+    profile: str = Field(min_length=1, max_length=100)
+    source_model_id: int = Field(gt=0)
+    training_package_id: str = Field(min_length=1, max_length=100)
+
+
 class LiveFrameLeaseRequest(BaseModel):
     image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -192,13 +199,14 @@ class CameraProfile:
     source_image_url: str | None
     capture_interval_seconds: int | None
     model_files: tuple[str, ...]
+    default_model_name: str
     vehicle_classes: tuple[VehicleClass, ...]
     roi_mask: RoiMask | None
     default_confidence: float
 
     @property
     def default_model(self) -> str:
-        return self.model_files[0]
+        return self.default_model_name
 
     @property
     def class_codes(self) -> tuple[str, ...]:
@@ -220,6 +228,8 @@ class Settings:
     training_quick_tags: tuple[str, ...]
     google_client_id: str
     session_secret: str
+    controller_url: str
+    controller_token: str
     live_cache_max_bytes: int = 128 * 1024 * 1024
     live_hot_cache_ttl_seconds: int = 15
     live_pause_heartbeat_seconds: int = 60
@@ -268,6 +278,10 @@ class Settings:
             ),
             google_client_id=os.getenv("GOOGLE_CLIENT_ID", "").strip(),
             session_secret=os.getenv("SESSION_SECRET", "").strip(),
+            controller_url=os.getenv(
+                "CONTROLLER_URL", "http://controller:8000"
+            ).strip().rstrip("/"),
+            controller_token=os.getenv("CONTROLLER_TOKEN", "").strip(),
             live_cache_max_bytes=_positive_int_environment(
                 "LIVE_CACHE_MAX_MB", 128
             ) * 1024 * 1024,
@@ -840,6 +854,13 @@ def _camera_profiles(rows: list[dict[str, Any]]) -> tuple[CameraProfile, ...]:
         model_files = tuple(
             dict.fromkeys(_validate_model_filename(item, code) for item in raw_models)
         )
+        default_model_name = _validate_model_filename(
+            row.get("default_model_filename") or model_files[0], code
+        )
+        if default_model_name not in model_files:
+            raise RuntimeError(
+                f"Camera profile {code} default model is not in its model list"
+            )
         version = int(row["profile_version"])
         if version <= 0:
             raise RuntimeError(f"Camera profile {code} version must be positive")
@@ -876,6 +897,7 @@ def _camera_profiles(rows: list[dict[str, Any]]) -> tuple[CameraProfile, ...]:
                 source_image_url=source_image_url,
                 capture_interval_seconds=capture_interval_seconds,
                 model_files=model_files,
+                default_model_name=default_model_name,
                 vehicle_classes=_vehicle_classes(
                     row.get("vehicle_classes_json"), code
                 ),
@@ -1243,8 +1265,8 @@ class Detector:
             cross_class_iou_threshold,
         )
 
+    @staticmethod
     def _postprocess(
-        self,
         raw_output: np.ndarray,
         prepared: PreparedImage,
         class_names: tuple[str, ...],
@@ -1529,6 +1551,10 @@ async def lifespan(app: FastAPI):
     repository = OracleRepository.from_env()
     app.state.repository = repository
     try:
+        app.state.ords_client = OrdsClient(OrdsSettings.from_environment())
+    except RuntimeError:
+        app.state.ords_client = None
+    try:
         profiles = _camera_profiles(repository.list_camera_profiles())
         model_names = tuple(
             dict.fromkeys(
@@ -1556,6 +1582,7 @@ async def lifespan(app: FastAPI):
     finally:
         repository.close()
         del app.state.repository
+        del app.state.ords_client
         for state_name in (
             "camera_profiles",
             "camera_profiles_by_code",
@@ -1675,6 +1702,58 @@ def _camera_profile_reference(profile: CameraProfile) -> dict[str, Any]:
 
 def _repository(request: Request) -> OracleRepository:
     return request.app.state.repository
+
+
+def _ords(request: Request) -> OrdsClient:
+    client = request.app.state.ords_client
+    if client is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ORDS job management is not configured",
+        )
+    return client
+
+
+def _quantized_filename(source_filename: str, occupied: set[str]) -> str:
+    source = Path(source_filename)
+    if source.suffix.lower() != ".onnx":
+        raise RuntimeError("Source model filename must end with .onnx")
+    base = f"{source.stem} INT8"
+    version = 1
+    while True:
+        suffix = "" if version == 1 else f"v{version}"
+        candidate = f"{base}{suffix}.onnx"
+        if candidate not in occupied:
+            return candidate
+        version += 1
+
+
+async def _controller_post(request: Request, path: str) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    if not settings.controller_token:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Host controller is not configured",
+        )
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(
+                f"{settings.controller_url}/{path.lstrip('/')}",
+                headers={"X-Controller-Token": settings.controller_token},
+            )
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Host controller is unavailable",
+        ) from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            "Host controller returned an invalid response",
+        )
+    return payload
 
 
 def _live_cache(request: Request) -> LiveFrameCache:
@@ -2769,6 +2848,186 @@ def list_training_packages(
         item.pop("training_package_id", None)
         item["profile"] = _camera_profile_reference(selected_profile)
     return packages
+
+
+@app.get("/api/admin/quantization")
+async def quantization_overview(
+    request: Request,
+    user: Annotated[User, Depends(require_admin)],
+    profile: str | None = None,
+) -> dict[str, Any]:
+    del user
+    selected_profile = _camera_profile(request, profile)
+    models = await run_in_threadpool(
+        _repository(request).list_quantization_models,
+        selected_profile.camera_profile_id,
+    )
+    packages = await run_in_threadpool(
+        _repository(request).list_training_packages,
+        selected_profile.camera_profile_id,
+    )
+    for model in models:
+        for derived in model["derived_models"]:
+            job_id = derived.get("ords_job_id")
+            if job_id is None:
+                derived["job_status"] = None
+                continue
+            try:
+                derived["job_status"] = await run_in_threadpool(
+                    _ords(request).job_status, int(job_id)
+                )
+            except OrdsError as exc:
+                derived["job_status"] = {
+                    "status": "UNAVAILABLE",
+                    "message": exc.message,
+                }
+    return {
+        "profile": _camera_profile_reference(selected_profile),
+        "models": models,
+        "training_packages": [
+            {
+                "id": item["public_id"],
+                "name": item["package_name"],
+                "image_count": item["image_count"],
+            }
+            for item in packages
+        ],
+    }
+
+
+@app.post("/api/admin/quantization", status_code=status.HTTP_202_ACCEPTED)
+async def create_quantization(
+    body: QuantizationCreateRequest,
+    request: Request,
+    user: Annotated[User, Depends(require_admin)],
+) -> dict[str, Any]:
+    del user
+    _verify_csrf(request)
+    profile = _camera_profile(request, body.profile)
+    ords = _ords(request)
+    if not request.app.state.settings.controller_token:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Host controller is not configured",
+        )
+    models = await run_in_threadpool(
+        _repository(request).list_quantization_models,
+        profile.camera_profile_id,
+    )
+    source = next(
+        (
+            item
+            for item in models
+            if int(item["model_id"]) == body.source_model_id
+            and str(item["precision"]).upper() == "FP32"
+        ),
+        None,
+    )
+    if source is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Selected FP32 model is not registered for this profile",
+        )
+    occupied = await run_in_threadpool(_repository(request).active_model_filenames)
+    occupied.update(
+        path.name
+        for path in request.app.state.settings.model_dir.iterdir()
+        if path.is_file()
+    )
+    output_filename = _quantized_filename(str(source["filename"]), occupied)
+    try:
+        reservation = await run_in_threadpool(
+            _repository(request).reserve_quantized_model,
+            camera_profile_id=profile.camera_profile_id,
+            source_model_id=body.source_model_id,
+            training_package_public_id=body.training_package_id,
+            output_filename=output_filename,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+    model_id = int(reservation["model_id"])
+    try:
+        job = await run_in_threadpool(
+            ords.register_quantization,
+            model_id=model_id,
+            idempotency_key=f"liiklus:model_quantization:{model_id}",
+            parameters={
+                "model_id": model_id,
+                "source_model": reservation["source_filename"],
+                "output_model": reservation["filename"],
+                "camera_profile": profile.code,
+                "training_package": reservation["training_package_name"],
+                "image_count": reservation["image_count"],
+            },
+        )
+        await run_in_threadpool(
+            _repository(request).bind_quantization_job,
+            model_id,
+            int(job["job_id"]),
+        )
+    except (OrdsError, KeyError, TypeError, ValueError, ConflictError) as exc:
+        await run_in_threadpool(
+            _repository(request).close_model_reservation, model_id
+        )
+        detail = exc.message if isinstance(exc, OrdsError) else str(exc)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"Quantization job registration failed: {detail}",
+        ) from exc
+
+    worker_started = True
+    worker_message = None
+    try:
+        await _controller_post(request, "/start-quantization-worker")
+    except HTTPException as exc:
+        worker_started = False
+        worker_message = str(exc.detail)
+    return {
+        "model_id": model_id,
+        "filename": reservation["filename"],
+        "job_id": int(job["job_id"]),
+        "status": job.get("status", "QUEUED"),
+        "worker_started": worker_started,
+        "worker_message": worker_message,
+    }
+
+
+@app.get("/api/admin/quantization/{model_id}")
+async def quantization_status(
+    model_id: int,
+    request: Request,
+    user: Annotated[User, Depends(require_admin)],
+) -> dict[str, Any]:
+    del user
+    try:
+        model = await run_in_threadpool(
+            _repository(request).quantization_model, model_id
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    job_id = model.get("ords_job_id")
+    if job_id is None:
+        return {"model": model, "job": None}
+    try:
+        job = await run_in_threadpool(_ords(request).job_status, int(job_id))
+    except OrdsError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, exc.message
+        ) from exc
+    return {"model": model, "job": job}
+
+
+@app.post("/api/admin/restart-api", status_code=status.HTTP_202_ACCEPTED)
+async def restart_api(
+    request: Request,
+    user: Annotated[User, Depends(require_admin)],
+) -> dict[str, Any]:
+    del user
+    _verify_csrf(request)
+    return await _controller_post(request, "/restart-api")
 
 
 @app.get("/api/training-packages/{package_id}")

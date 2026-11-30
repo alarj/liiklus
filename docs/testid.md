@@ -9,6 +9,8 @@ live-vaate kavandatud kontrollidega. 27. novembril lisati ka jagatud live-cache'
 vaatajapõhise puhvri ja live-kaadri treeningusse saatmise kontrollid.
 28. novembril lisati treeningpiltide allalaadimisnimede, `auto_source` väärtuse
 ja märgendatud pildi allalaadimise kitsas kontroll.
+29. novembril lisati uute mudelitabelite ja Liikluse ORDS OAuth-ligipääsu
+mittemuutev kontroll.
 Testiplaan on teadlikult minimaalne ja vajab enne käivitamist kasutaja
 heakskiitu.
 
@@ -140,6 +142,27 @@ nginx-liidestuse ja avalike HTTP-vastuste kontrollid.
     JavaScripti puhul käivitada ainult süntaksikontroll. Testid kasutavad
     fake-repository't ega ühendu Oracle'iga. Muid API, inferentsi, failisuuruse,
     cache'i või rolliõiguste teste selle muudatuse kontrollimiseks ei käivitata.
+
+16. **Mudelitabelid ja ORDS OAuth-ligipääs.** Teha Liikluse Oracle'i skeemis
+    ainult lugemispäringud ning kontrollida tabelite `MODELS` ja
+    `CAMERA_PROFILE_MODELS` veerge, primaar- ja välisvõtmeid ning indekseid.
+    Küsida seadistatud klienditunnustega ORDS-ist OAuth-token ning teha
+    autentitud `GET /application/jobs/0?application_code=liiklus` päring.
+    Oodatav `404` või muu töö puudumist näitav vastus kinnitab, et tokeniga
+    pääseb kaitstud järjekorraendpoint'ini. Test ei loo järjekorratööd, ei
+    käivita workerit ega muuda Oracle'i andmeid.
+
+17. **Kvantimise haldusvoo viis sihttesti.** Kontrollida fake-objektidega ja
+    ilma Oracle'i või Dockeri olekut muutmata: (1) ADMIN-i ligipääsu ning
+    USER-i HTTP 403 vastust ja peidetud `Seadistused` tabi; (2) mudeli-
+    reservatsiooni sulgemist, kui ORDS-i töö registreerimine ebaõnnestub;
+    (3) workeri vea korral väljundfaili eemaldamist, reservatsiooni sulgemist,
+    ORDS-i `FAILED` tulemust ja finaliseerimise puudumist; (4) profiili
+    `RoiMask` objekti edastamist jagatud `_decode_and_prepare` eeltöötlusele;
+    (5) hostikontrolleri tokenikontrolli ning seda, et käivitatakse ainult
+    fikseeritud `liiklus-quantization` konteiner. Testid kasutavad ajutist
+    kataloogi ja mock'e, ei registreeri päris ORDS-i tööd, ei käivita
+    konteinerit ega muuda andmebaasi.
 
 Automatiseeritud testid katavad punktid 1 ja 2, punktide 3 ja 4 API lepingu
 sünteetilise pildiga ning punkti 5 järeltöötluse ja API lepingu. Staatilised

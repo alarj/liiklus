@@ -134,6 +134,8 @@ def _settings() -> traffic_app.Settings:
         ),
         google_client_id="test.apps.googleusercontent.com",
         session_secret="test-session-secret",
+        controller_url="http://controller:8000",
+        controller_token="test-controller-token",
     )
 
 
@@ -146,6 +148,87 @@ def test_training_endpoints_require_admin(client: TestClient) -> None:
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Administrator access required"
+
+
+def test_quantization_settings_require_admin_and_are_hidden_from_user(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = SimpleNamespace(
+        list_quantization_models=lambda camera_profile_id: [],
+        list_training_packages=lambda camera_profile_id: [],
+    )
+    monkeypatch.setattr(traffic_app, "_repository", lambda request: repository)
+
+    traffic_app.app.dependency_overrides[traffic_app.current_user] = lambda: TEST_USER
+    try:
+        forbidden = client.get("/api/admin/quantization")
+    finally:
+        traffic_app.app.dependency_overrides[traffic_app.current_user] = lambda: TEST_ADMIN
+    allowed = client.get("/api/admin/quantization")
+
+    project_root = Path(__file__).resolve().parents[1]
+    html = (project_root / "ui/index.html").read_text(encoding="utf-8")
+    javascript = (project_root / "ui/assets/app-v2.js").read_text(encoding="utf-8")
+    assert forbidden.status_code == 403
+    assert allowed.status_code == 200
+    assert 'id="settingsTab" class="tab hidden"' in html
+    assert 'elements.settingsTab.classList.toggle("hidden", !admin)' in javascript
+
+
+def test_ords_registration_failure_closes_model_reservation(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    closed: list[int] = []
+
+    class Repository:
+        def list_quantization_models(self, camera_profile_id: int) -> list[dict[str, object]]:
+            assert camera_profile_id == 1
+            return [{"model_id": 7, "filename": "best.onnx", "precision": "FP32"}]
+
+        def active_model_filenames(self) -> set[str]:
+            return {"best.onnx"}
+
+        def reserve_quantized_model(self, **values: object) -> dict[str, object]:
+            assert values["output_filename"] == "best INT8.onnx"
+            return {
+                "model_id": 42,
+                "filename": "best INT8.onnx",
+                "source_filename": "best.onnx",
+                "training_package_name": "Referents",
+                "image_count": 12,
+            }
+
+        def close_model_reservation(self, model_id: int) -> None:
+            closed.append(model_id)
+
+    class FailingOrds:
+        def register_quantization(self, **values: object) -> dict[str, object]:
+            del values
+            raise traffic_app.OrdsError("NETWORK_ERROR", "ORDS is unavailable")
+
+    monkeypatch.setattr(traffic_app, "_repository", lambda request: Repository())
+    monkeypatch.setattr(traffic_app, "_ords", lambda request: FailingOrds())
+    monkeypatch.setattr(traffic_app, "_verify_csrf", lambda request: None)
+    monkeypatch.setattr(
+        client.app.state,
+        "settings",
+        replace(_settings(), model_dir=tmp_path),
+    )
+
+    response = client.post(
+        "/api/admin/quantization",
+        json={
+            "profile": "parnu-mnt-karja",
+            "source_model_id": 7,
+            "training_package_id": "package-1",
+        },
+    )
+
+    assert response.status_code == 503
+    assert closed == [42]
 
 
 def test_remove_all_training_package_images_uses_single_repository_operation() -> None:

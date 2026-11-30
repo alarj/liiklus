@@ -15,7 +15,7 @@ WORKDIR /app
 COPY requirements.txt requirements-quantization.txt ./
 RUN pip install --no-cache-dir --requirement requirements-quantization.txt
 
-COPY app.py database.py ./
+COPY app.py database.py ords_client.py quantization_worker.py ./
 COPY tools/quantize_model.py ./tools/quantize_model.py
 
-CMD ["python", "tools/quantize_model.py"]
+CMD ["python", "quantization_worker.py"]

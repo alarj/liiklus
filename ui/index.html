@@ -31,6 +31,7 @@
         <button id="analysisTab" class="tab is-active" type="button" data-view="analysis" data-i18n="nav.analysis"></button>
         <button id="liveTab" class="tab" type="button" data-view="live" data-i18n="nav.live"></button>
         <button id="trainingTab" class="tab" type="button" data-view="training"><span data-i18n="nav.training"></span> <span id="trainingCount"></span></button>
+        <button id="settingsTab" class="tab hidden" type="button" data-view="settings" data-i18n="nav.settings"></button>
       </nav>
 
       <div id="analysisView">
@@ -227,6 +228,26 @@
           <div id="candidateGrid" class="candidate-grid"></div>
         </section>
         <section class="card"><h2 data-i18n="training.packages"></h2><div id="packageList" class="package-list"></div></section>
+      </div>
+
+      <div id="settingsView" class="hidden">
+        <section class="card">
+          <div class="section-heading">
+            <div><p class="section-kicker" data-i18n="settings.kicker"></p><h2 data-i18n="settings.title"></h2></div>
+          </div>
+          <div class="settings-grid">
+            <div class="field-group"><label for="settingsProfileSelect" data-i18n="settings.profile"></label><select id="settingsProfileSelect"></select></div>
+            <div class="field-group"><label for="quantizationModelSelect" data-i18n="settings.source_model"></label><select id="quantizationModelSelect"></select></div>
+            <div class="field-group"><label for="quantizationPackageSelect" data-i18n="settings.reference_data"></label><select id="quantizationPackageSelect"></select></div>
+          </div>
+          <p class="muted"><span data-i18n="settings.output_model"></span>: <strong id="quantizationOutputName">—</strong></p>
+          <div id="derivedModels" class="derived-models"></div>
+          <div class="card-actions">
+            <button id="startQuantizationButton" type="button" disabled data-i18n="settings.start_quantization"></button>
+            <button id="restartApiButton" class="secondary-button" type="button" data-i18n="settings.restart_api"></button>
+          </div>
+          <div id="settingsMessage" class="message" role="status" aria-live="polite"></div>
+        </section>
       </div>
 
       <footer class="site-footer" data-i18n="app.footer"></footer>

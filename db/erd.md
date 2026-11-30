@@ -4,7 +4,9 @@
 
 Dokumendi koostas OpenAI Codex 24. novembril 2026 kasutaja kinnitatud
 aktiivõppe, kasutajate, treeningpiltide ja treeningpakkide nõuete põhjal ning
-täiendas 27. novembril 2026 kaameraprofiilide seostega.
+täiendas 27. novembril 2026 kaameraprofiilide seostega. 29. novembril 2026
+lisati mudelite register ja kaameraprofiilide ning mudelite sidetabel
+universaalse mudelite kvantimise töövoo jaoks.
 
 ## 2. Mermaid ER-diagramm
 
@@ -18,10 +20,15 @@ erDiagram
 
     CAMERA_PROFILES ||--o{ TRAINING_IMAGES : classifies
     CAMERA_PROFILES ||--o{ TRAINING_PACKAGES : scopes
+    CAMERA_PROFILES ||--o{ CAMERA_PROFILE_MODELS : uses
 
     TRAINING_IMAGES ||--o{ TRAINING_PACKAGE_IMAGES : belongs_to
     TRAINING_PACKAGES ||--o{ TRAINING_PACKAGE_IMAGES : contains
     TRAINING_PACKAGES ||--o{ TRAINING_PACKAGE_DOWNLOADS : has_downloads
+    TRAINING_PACKAGES o|--o{ MODELS : calibrates
+
+    MODELS o|--o{ MODELS : derives_from
+    MODELS ||--o{ CAMERA_PROFILE_MODELS : assigned_to
 
     APP_USERS {
         NUMBER user_id PK
@@ -101,6 +108,32 @@ erDiagram
         TIMESTAMP last_updated
     }
 
+    MODELS {
+        NUMBER model_id PK
+        VARCHAR2 filename
+        CHAR sha256
+        VARCHAR2 precision
+        NUMBER parent_model_id FK
+        NUMBER training_package_id FK
+        NUMBER ords_job_id
+        DATE start_date
+        DATE end_date
+        TIMESTAMP created
+        TIMESTAMP last_updated
+    }
+
+    CAMERA_PROFILE_MODELS {
+        NUMBER camera_profile_model_id PK
+        NUMBER camera_profile_id FK
+        NUMBER model_id FK
+        NUMBER sort_order
+        NUMBER is_default
+        DATE start_date
+        DATE end_date
+        TIMESTAMP created
+        TIMESTAMP last_updated
+    }
+
     TRAINING_PACKAGE_IMAGES {
         NUMBER training_package_image_id PK
         VARCHAR2 public_id UK
@@ -132,9 +165,29 @@ erDiagram
 - Aktiivse `CAMERA_PROFILES.profile_code` kohta saab olla üks versioon ja
   aktiivseid vaikeprofiile saab olla maksimaalselt üks. Rakendus nõuab
   käivitamisel täpselt ühte aktiivset vaikeprofiili.
-- Kaameraprofiili `model_files_json` on järjestatud loend, mille esimene
-  element on profiili vaikemudel. Mudelifailid ise asuvad serveri
-  `MODEL_DIR` kataloogis.
+- Kaameraprofiili `model_files_json` jääb ülemineku ajaks alles. Kui profiilil
+  leidub aktiivseid `CAMERA_PROFILE_MODELS` seoseid, loeb rakendus mudelid ja
+  vaikemudeli uutest tabelitest; seoste puudumisel kasutab ta senist JSON-i.
+  JSON eemaldatakse alles pärast eraldi lubatud andmemigratsiooni ja uue koodi
+  kontrollimist.
+- `MODELS` on mudelifailide register. `precision` on rakenduse täidetav
+  kohustuslik tunnus, näiteks `FP32` või `INT8`; võimalikke väärtusi ei piirata
+  andmebaasi `CHECK`-reegliga. Failinimi on unikaalne aktiivsete mudelikirjete
+  seas; suletud ebaõnnestunud reservatsioon ei blokeeri sama nime uut
+  kasutamist.
+- `MODELS.parent_model_id` seob kvanditud mudeli selle FP32 algmudeliga.
+  `training_package_id` seob mudeli kalibreerimiseks kasutatud pakiga ning
+  selle kaudu ühe konkreetse kaameraprofiiliga.
+- Kvantimise alguses reserveeritud mudelil on `sha256 = NULL`. Sellist kirjet
+  ei pakuta inferentsiks ega seota veel kaameraprofiiliga. Edu korral
+  väärtustatakse kontrollsumma; ebaõnnestunud reservatsioon suletakse
+  `end_date` kaudu.
+- `CAMERA_PROFILE_MODELS` määrab profiili mudelite kuvamisjärjekorra.
+  `is_default = 1` tähistab profiili vaikemudelit; täpselt ühe aktiivse
+  vaikemudeli reegli tagab rakendus.
+- Sama mudel võib olla seotud mitme kaameraprofiiliga, kuid esimese versiooni
+  kvantimine kasutab ühe profiili treeningpakki ja ROI-maski ning seob loodud
+  INT8 mudeli ainult selle profiiliga.
 - Iga treeningpilt ja treeningpakk kuulub ühele konkreetsele
   kaameraprofiilile. Pakki võib lisada ainult sama profiili pilte.
 - Sama pilt võib kuuluda mitmesse paketti; sama pildi ja paketi aktiivne seos
