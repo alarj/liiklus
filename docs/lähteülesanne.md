@@ -2,8 +2,8 @@
 
 ## Dokumendi päritolu
 
-Dokumendi koostas algselt inimene. OpenAI Codex täiendas dokumenti 23., 24. ja
-26. novembril 2026 kasutajaga kokku lepitud tehniliste otsuste põhjal.
+Dokumendi koostas algselt inimene. OpenAI Codex täiendas dokumenti 23., 24.,
+26. ja 30. novembril 2026 kasutajaga kokku lepitud tehniliste otsuste põhjal.
 
 ## Sisukord
 
@@ -15,6 +15,7 @@ Dokumendi koostas algselt inimene. OpenAI Codex täiendas dokumenti 23., 24. ja
 - [Docker-konteiner](#docker-konteiner)
 - [Swagger](#swagger-api-kasutamiseks)
 - [UI](#ui)
+- [Kaamerate live view](#kaamerate-live-view)
 - [Autentimine](#autentimine)
 - [Tarnitavad failid](#failistruktuur-ja-tarnitavad-failid)
 
@@ -204,11 +205,43 @@ sõidukite (auto, buss, tramm) arvud ning koordinaadid.
   enne esimest allalaadimist muudetavaid treeningpakke. Eelmärgendus tehakse
   UI-s valitud mudeliga.
 
+## Kaamerate live view
+
+- Live-vaade laadib profiili kaamerapildi backendis, analüüsib ainult muutunud
+  pildi ja kuvab serveris märgendatud tulemuse.
+- Sama profiili, pildiräsi ja tuvastusseadete päringud jagavad üht
+  tuvastustulemust.
+- Igal brauserivahekaardil ja seirekäivitusel on eraldi `viewer_id` põhine
+  ajalugu. Selle ulatus tuleb `.env` muutujast
+  `LIVE_VIEWER_HISTORY_FRAMES`, vaikeväärtusega 10.
+- Brauser hoiab ajutiselt annotatsioonitulemusi ja server sama ulatusega
+  puhtaid originaale operatiivmälus. Aktiivse poolelioleva vastuse kaitseks
+  võib server hoida üht lisakaadrit. Ajalugu säilib ainult lease'iga piiratud
+  aja ega säili lehe uuesti laadimisel, vahekaardi sulgemisel, profiili
+  vahetamisel ega uue seire käivitamisel.
+- Peatatud seire korral saavad kõik autentitud kasutajad avada „Eelmised
+  kaadrid“ modali. Modal näitab ainult tegelikult kogutud kaadreid ja avaneb
+  uusimal kaadril.
+- Ainult administraator saab ajaloomodalis valitud kaadri treeningusse saata.
+  Treeningumodali avamisel muutuvad kõik alumised modalid mitteaktiivseks.
+  Edukas salvestamine sulgeb ainult treeningumodali ja jätab ajaloomodali sama
+  valikuga avatuks. Valitud kaader märgitakse saadetuks ja selle
+  treeningunupp keelatakse.
+- Pausi heartbeat jätkub modalite kasutamise ajal. Cache'i kõva mälupiiri või
+  kaamerapäringu vea korral säilib viimane edukas pilt ja ajalugu muutmata.
+- Live-kaadreid ei salvestata püsivalt. Puhas originaal kirjutatakse kettale
+  ja metaandmed andmebaasi ainult siis, kui administraator kinnitab valitud
+  kaadri kasutamise süsteemi treenimisel.
+- Täpne cache'i, lease'i, API ja modali käitumine on kirjeldatud failis
+  [`live-view-cache-ja-treeningukaadri-lahendus.md`](live-view-cache-ja-treeningukaadri-lahendus.md).
+
 ## Autentimine
 
 - UI kasutab Google'i autentimist ja serveripoolset sessiooniküpsist.
 - Esmakordsel sisselogimisel luuakse `APP_USERS` kirje rolliga `USER`;
-  praeguses etapis roll tegevusi ei piira.
+  treeninguandmete muutmine ja live-kaadri treeningusse saatmine nõuavad
+  `ADMIN` rolli. Live-view ja selle kaadriajaloo vaatamine on lubatud kõigile
+  autentitud kasutajatele.
 - `GET /api/health` ning autentimise alustamise otspunktid on avalikud, muud
   API otspunktid nõuavad sessiooni.
 - Välise API Basic- või Bearer-autentimine lisatakse hiljem.

@@ -230,10 +230,11 @@ class Settings:
     session_secret: str
     controller_url: str
     controller_token: str
-    live_cache_max_bytes: int = 128 * 1024 * 1024
+    live_cache_max_bytes: int = 512 * 1024 * 1024
     live_hot_cache_ttl_seconds: int = 15
     live_pause_heartbeat_seconds: int = 60
     live_pause_lease_seconds: int = 300
+    live_viewer_history_frames: int = 10
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -283,7 +284,7 @@ class Settings:
             ).strip().rstrip("/"),
             controller_token=os.getenv("CONTROLLER_TOKEN", "").strip(),
             live_cache_max_bytes=_positive_int_environment(
-                "LIVE_CACHE_MAX_MB", 128
+                "LIVE_CACHE_MAX_MB", 512
             ) * 1024 * 1024,
             live_hot_cache_ttl_seconds=_positive_int_environment(
                 "LIVE_HOT_CACHE_TTL_SECONDS", 15
@@ -293,6 +294,9 @@ class Settings:
             ),
             live_pause_lease_seconds=_positive_int_environment(
                 "LIVE_PAUSE_LEASE_SECONDS", 300
+            ),
+            live_viewer_history_frames=_positive_int_environment(
+                "LIVE_VIEWER_HISTORY_FRAMES", 10
             ),
         )
         if settings.live_pause_lease_seconds <= settings.live_pause_heartbeat_seconds:
@@ -327,6 +331,7 @@ class LiveViewerLease:
     frame_hashes: list[str]
     paused: bool
     expires_at: float
+    pause_anchor_hash: str | None = None
 
 
 @dataclass
@@ -342,12 +347,18 @@ class LiveFrameCache:
         self.max_bytes = settings.live_cache_max_bytes
         self.hot_ttl_seconds = settings.live_hot_cache_ttl_seconds
         self.pause_lease_seconds = settings.live_pause_lease_seconds
+        self.viewer_history_frames = settings.live_viewer_history_frames
         self._lock = asyncio.Lock()
         self._frames: dict[tuple[int, str], LiveRawFrame] = {}
         self._viewers: dict[tuple[int, int, str], LiveViewerLease] = {}
         self._latest_hash: dict[int, str] = {}
         self._results: dict[tuple[Any, ...], LiveDetectionCacheEntry] = {}
-        self._fetch_tasks: dict[int, asyncio.Task[tuple[bytes, str, str, int, int]]] = {}
+        self._fetch_tasks: dict[
+            int,
+            tuple[int, asyncio.Task[tuple[bytes, str, str, int, int]]],
+        ] = {}
+        self._fetch_generations: dict[int, int] = {}
+        self._latest_fetch_generation: dict[int, int] = {}
         self._detection_tasks: dict[tuple[Any, ...], asyncio.Task[dict[str, Any]]] = {}
         self._total_bytes = 0
 
@@ -382,7 +393,12 @@ class LiveFrameCache:
             if frame.reference_count == 0 and frame.hot_expires_at <= now:
                 self._remove_frame_locked(key)
 
-    def _ensure_capacity_locked(self, additional_bytes: int, now: float) -> bool:
+    def _ensure_capacity_locked(
+        self,
+        additional_bytes: int,
+        now: float,
+        replacing_profile_id: int | None = None,
+    ) -> bool:
         self._expire_locked(now)
         if self._total_bytes + additional_bytes <= self.max_bytes:
             return True
@@ -398,8 +414,11 @@ class LiveFrameCache:
                 for key, frame in self._frames.items()
                 if (
                     frame.reference_count == 0
-                    and self._latest_hash.get(frame.camera_profile_id)
-                    != frame.image_sha256
+                    and (
+                        self._latest_hash.get(frame.camera_profile_id)
+                        != frame.image_sha256
+                        or frame.camera_profile_id == replacing_profile_id
+                    )
                 )
             ),
             key=lambda item: item[1].last_accessed_at,
@@ -417,19 +436,27 @@ class LiveFrameCache:
     ) -> LiveRawFrame:
         async with self._lock:
             existing = self._fetch_tasks.get(profile.camera_profile_id)
-            if existing is not None and existing.done():
+            if existing is not None and existing[1].done():
                 self._fetch_tasks.pop(profile.camera_profile_id, None)
                 existing = None
             if existing is None:
-                existing = asyncio.create_task(loader())
+                generation = (
+                    self._fetch_generations.get(profile.camera_profile_id, 0) + 1
+                )
+                self._fetch_generations[profile.camera_profile_id] = generation
+                task = asyncio.create_task(loader())
+                existing = (generation, task)
                 self._fetch_tasks[profile.camera_profile_id] = existing
-            task = existing
+            generation, task = existing
         try:
             data, media_type, filename, width, height = await asyncio.shield(task)
         finally:
             if task.done():
                 async with self._lock:
-                    if self._fetch_tasks.get(profile.camera_profile_id) is task:
+                    if self._fetch_tasks.get(profile.camera_profile_id) == (
+                        generation,
+                        task,
+                    ):
                         self._fetch_tasks.pop(profile.camera_profile_id, None)
 
         image_sha256 = hashlib.sha256(data).hexdigest()
@@ -437,9 +464,27 @@ class LiveFrameCache:
         frame_key = (profile.camera_profile_id, image_sha256)
         async with self._lock:
             self._expire_locked(now)
+            latest_generation = self._latest_fetch_generation.get(
+                profile.camera_profile_id, 0
+            )
+            if generation < latest_generation:
+                return LiveRawFrame(
+                    camera_profile_id=profile.camera_profile_id,
+                    image_sha256=image_sha256,
+                    data=data,
+                    media_type=media_type,
+                    filename=filename,
+                    width=width,
+                    height=height,
+                    created_at=now,
+                    last_accessed_at=now,
+                    hot_expires_at=now,
+                )
             frame = self._frames.get(frame_key)
             if frame is None:
-                if not self._ensure_capacity_locked(len(data), now):
+                if not self._ensure_capacity_locked(
+                    len(data), now, profile.camera_profile_id
+                ):
                     raise HTTPException(
                         status.HTTP_503_SERVICE_UNAVAILABLE,
                         "Live frame cache is full",
@@ -462,12 +507,16 @@ class LiveFrameCache:
                 frame.last_accessed_at = now
                 frame.hot_expires_at = now + self.hot_ttl_seconds
 
-            previous_hash = self._latest_hash.get(profile.camera_profile_id)
-            if previous_hash != image_sha256:
-                self._latest_hash[profile.camera_profile_id] = image_sha256
-                for result_key in list(self._results):
-                    if result_key[0] == profile.camera_profile_id:
-                        self._remove_result_locked(result_key)
+            if generation >= latest_generation:
+                self._latest_fetch_generation[profile.camera_profile_id] = (
+                    generation
+                )
+                previous_hash = self._latest_hash.get(profile.camera_profile_id)
+                if previous_hash != image_sha256:
+                    self._latest_hash[profile.camera_profile_id] = image_sha256
+                    for result_key in list(self._results):
+                        if result_key[0] == profile.camera_profile_id:
+                            self._remove_result_locked(result_key)
             return frame
 
     async def detection_result(
@@ -540,17 +589,20 @@ class LiveFrameCache:
             self._expire_locked(now)
             cached_frame = self._frames.get(frame_key)
             if cached_frame is None:
-                raise HTTPException(status.HTTP_409_CONFLICT, "Live frame is no longer available")
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Live frame is no longer available",
+                )
             old = self._viewers.get(viewer_key)
             # A request that started before the user pressed Pause may finish
-            # afterwards. It must not turn the pinned viewer lease back into an
-            # active lease or replace the exact frame selected for training.
+            # afterwards. It must not turn the pinned history lease back into
+            # an active lease or change the pause-anchored frame window.
             if old is not None and old.paused:
                 return
             hashes = [] if old is None else list(old.frame_hashes)
             hashes = [value for value in hashes if value != frame.image_sha256]
             hashes.append(frame.image_sha256)
-            hashes = hashes[-2:]
+            hashes = hashes[-(self.viewer_history_frames + 1):]
             old_hashes = set() if old is None else set(old.frame_hashes)
             new_hashes = set(hashes)
             for image_sha256 in old_hashes - new_hashes:
@@ -564,7 +616,9 @@ class LiveFrameCache:
             self._viewers[viewer_key] = LiveViewerLease(
                 frame_hashes=hashes,
                 paused=False,
-                expires_at=now + max(self.pause_lease_seconds, poll_interval_seconds * 3),
+                expires_at=now
+                + max(self.pause_lease_seconds, poll_interval_seconds * 3),
+                pause_anchor_hash=None,
             )
 
     async def is_latest(self, profile: CameraProfile, image_sha256: str) -> bool:
@@ -584,13 +638,20 @@ class LiveFrameCache:
             self._expire_locked(now)
             viewer = self._viewers.get(viewer_key)
             if viewer is None or image_sha256 not in viewer.frame_hashes:
-                raise HTTPException(status.HTTP_409_CONFLICT, "Live frame is no longer available")
-            for old_hash in set(viewer.frame_hashes) - {image_sha256}:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Live frame is no longer available",
+                )
+            anchor_index = viewer.frame_hashes.index(image_sha256)
+            hashes = viewer.frame_hashes[: anchor_index + 1]
+            hashes = hashes[-self.viewer_history_frames :]
+            for old_hash in set(viewer.frame_hashes) - set(hashes):
                 old_frame = self._frames.get((profile.camera_profile_id, old_hash))
                 if old_frame is not None:
                     old_frame.reference_count = max(0, old_frame.reference_count - 1)
-            viewer.frame_hashes = [image_sha256]
+            viewer.frame_hashes = hashes
             viewer.paused = True
+            viewer.pause_anchor_hash = image_sha256
             viewer.expires_at = now + self.pause_lease_seconds
 
     async def heartbeat(
@@ -608,7 +669,8 @@ class LiveFrameCache:
             if (
                 viewer is None
                 or not viewer.paused
-                or viewer.frame_hashes != [image_sha256]
+                or viewer.pause_anchor_hash != image_sha256
+                or image_sha256 not in viewer.frame_hashes
             ):
                 raise HTTPException(status.HTTP_409_CONFLICT, "Paused live frame is no longer available")
             viewer.expires_at = now + self.pause_lease_seconds
@@ -846,10 +908,10 @@ def _camera_profiles(rows: list[dict[str, Any]]) -> tuple[CameraProfile, ...]:
         code = str(row.get("profile_code") or "").strip()
         if not code:
             raise RuntimeError("Camera profile code is required")
-        raw_models = row.get("model_files_json")
+        raw_models = row.get("model_files")
         if not isinstance(raw_models, list) or not raw_models:
             raise RuntimeError(
-                f"Camera profile {code} model_files_json must be a non-empty array"
+                f"Camera profile {code} must have at least one active model"
             )
         model_files = tuple(
             dict.fromkeys(_validate_model_filename(item, code) for item in raw_models)
@@ -1879,6 +1941,7 @@ def auth_me(request: Request, user: Annotated[User, Depends(current_user)]) -> d
         "cross_class_iou_threshold_default": settings.cross_class_iou_threshold,
         "live_pause_heartbeat_seconds": settings.live_pause_heartbeat_seconds,
         "live_pause_lease_seconds": settings.live_pause_lease_seconds,
+        "live_viewer_history_frames": settings.live_viewer_history_frames,
     }
 
 

@@ -43,7 +43,7 @@ class FakeRepository:
                 "is_default": 1,
                 "source_image_url": None,
                 "capture_interval_seconds": None,
-                "model_files_json": ["best.onnx"],
+                "model_files": ["best.onnx"],
                 "vehicle_classes_json": [
                     {"model_index": 0, "code": "bus", "name": "Buss"},
                     {"model_index": 1, "code": "car", "name": "Auto"},
@@ -148,6 +148,13 @@ def test_training_endpoints_require_admin(client: TestClient) -> None:
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Administrator access required"
+
+
+def test_auth_me_exposes_live_history_configuration(client: TestClient) -> None:
+    response = client.get("/api/auth/me")
+
+    assert response.status_code == 200
+    assert response.json()["live_viewer_history_frames"] == 10
 
 
 def test_quantization_settings_require_admin_and_are_hidden_from_user(
@@ -673,6 +680,78 @@ def test_paused_viewer_keeps_its_clean_frame_while_another_viewer_advances() -> 
     asyncio.run(scenario())
 
 
+def test_live_viewer_keeps_n_plus_one_frames_and_pause_trims_to_anchor() -> None:
+    profile = replace(
+        traffic_app._camera_profiles(FakeRepository().list_camera_profiles())[0],
+        source_image_url="https://camera.example.test/current.jpg",
+        capture_interval_seconds=5,
+    )
+    images = [bytes([value]) for value in (10, 20, 30, 40)]
+
+    async def scenario() -> None:
+        settings = replace(_settings(), live_viewer_history_frames=3)
+        cache = traffic_app.LiveFrameCache(settings)
+        frames: list[traffic_app.LiveRawFrame] = []
+
+        for image in images:
+            async def load(data: bytes = image) -> tuple[bytes, str, str, int, int]:
+                return data, "image/jpeg", "current.jpg", 1, 1
+
+            frame = await cache.camera_frame(profile, load)
+            frames.append(frame)
+            await cache.record_viewer_frame(1, profile, LIVE_VIEWER_ID, frame, 5)
+
+        viewer_key = (1, profile.camera_profile_id, LIVE_VIEWER_ID)
+        assert cache._viewers[viewer_key].frame_hashes == [
+            frame.image_sha256 for frame in frames
+        ]
+
+        await cache.pause_viewer(1, profile, LIVE_VIEWER_ID, frames[2].image_sha256)
+
+        viewer = cache._viewers[viewer_key]
+        assert viewer.frame_hashes == [frame.image_sha256 for frame in frames[:3]]
+        assert viewer.pause_anchor_hash == frames[2].image_sha256
+        retained = await cache.training_frame(
+            1, profile, LIVE_VIEWER_ID, frames[0].image_sha256
+        )
+        assert retained.data == images[0]
+        await cache.heartbeat(1, profile, LIVE_VIEWER_ID, frames[2].image_sha256)
+        with pytest.raises(HTTPException) as error:
+            await cache.heartbeat(1, profile, LIVE_VIEWER_ID, frames[1].image_sha256)
+        assert error.value.status_code == 409
+
+    asyncio.run(scenario())
+
+
+def test_live_cache_hard_limit_keeps_referenced_history() -> None:
+    profile = replace(
+        traffic_app._camera_profiles(FakeRepository().list_camera_profiles())[0],
+        source_image_url="https://camera.example.test/current.jpg",
+        capture_interval_seconds=5,
+    )
+
+    async def scenario() -> None:
+        cache = traffic_app.LiveFrameCache(replace(_settings(), live_cache_max_bytes=3))
+
+        async def first_load() -> tuple[bytes, str, str, int, int]:
+            return b"one", "image/jpeg", "current.jpg", 1, 1
+
+        first = await cache.camera_frame(profile, first_load)
+        await cache.record_viewer_frame(1, profile, LIVE_VIEWER_ID, first, 5)
+
+        async def second_load() -> tuple[bytes, str, str, int, int]:
+            return b"two", "image/jpeg", "current.jpg", 1, 1
+
+        with pytest.raises(HTTPException) as error:
+            await cache.camera_frame(profile, second_load)
+
+        assert error.value.status_code == 503
+        assert error.value.detail == "Live frame cache is full"
+        assert cache._latest_hash[profile.camera_profile_id] == first.image_sha256
+
+    asyncio.run(scenario())
+
+
 def test_late_live_request_cannot_overwrite_a_paused_viewer_frame() -> None:
     profile = replace(
         traffic_app._camera_profiles(FakeRepository().list_camera_profiles())[0],
@@ -815,14 +894,12 @@ def test_camera_profiles_require_exactly_one_default() -> None:
 
 def test_camera_profile_preserves_model_order() -> None:
     rows = FakeRepository().list_camera_profiles()
-    rows[0]["model_files_json"] = ["best v3.onnx", "best v2.onnx", "best.onnx"]
+    rows[0]["model_files"] = ["best v3.onnx", "best v2.onnx", "best.onnx"]
 
     profile = traffic_app._camera_profiles(rows)[0]
 
     assert profile.default_model == "best v3.onnx"
     assert profile.model_files == ("best v3.onnx", "best v2.onnx", "best.onnx")
-
-
 def test_camera_profile_accepts_oracle_json_decimal_numbers() -> None:
     rows = FakeRepository().list_camera_profiles()
     rows[0]["vehicle_classes_json"][0]["model_index"] = Decimal("0")

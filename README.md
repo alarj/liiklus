@@ -135,10 +135,11 @@ Parameetrid, mis on vajalikud süsteemi käivitamiseks
 | `MODEL_CONFIDENCE_THRESHOLD` | `0.45` | Mudeli usalduslävendi vaikeväärtus |
 | `MAX_UPLOAD_BYTES` | `5242880` | Pildifaili maksimaalne suurus baitides |
 | `MAX_IMAGE_PIXELS` | `10000000` | Pildi maksimaalne pikslite arv |
-| `LIVE_CACHE_MAX_MB` | `128` | Live-cache'i maksimaalne mälumaht megabaitides |
+| `LIVE_CACHE_MAX_MB` | `512` | Live-cache'i kõva mälupiir megabaitides |
 | `LIVE_HOT_CACHE_TTL_SECONDS` | `15` | Viimase tulemuse varu-TTL ja viideteta originaali hot-cache |
 | `LIVE_PAUSE_HEARTBEAT_SECONDS` | `60` | Pausil live-vaate heartbeat'i intervall sekundites |
 | `LIVE_PAUSE_LEASE_SECONDS` | `300` | Pausil kaadri lease sekundites |
+| `LIVE_VIEWER_HISTORY_FRAMES` | `10` | Ühe live-vaate brauseris kuvatava kaadriajaloo maksimaalne pikkus |
 | `TRAINING_POOL_DIR` | `/srv/liiklus/training_pool` | Treeningfailide kataloog |
 | `TRAINING_LABEL_CONFIDENCE` | `0.25` | YOLO eelmärgenduse lävend |
 | `ORACLE_USER`, `ORACLE_PASSWORD`, `ORACLE_DSN` | puudub | Oracle'i ühendus |

@@ -196,7 +196,7 @@ class OracleRepository:
                 SELECT camera_profile_id, profile_code, profile_version,
                        profile_name, sort_order, is_default, source_image_url,
                        capture_interval_seconds,
-                       model_files_json, vehicle_classes_json, roi_mask_json,
+                       vehicle_classes_json, roi_mask_json,
                        default_confidence
                   FROM camera_profiles
                  WHERE end_date IS NULL
@@ -204,9 +204,9 @@ class OracleRepository:
                 """
             )
             profiles = _rows(cursor)
+            usable_profiles: list[dict[str, Any]] = []
             for profile in profiles:
                 for field_name in (
-                    "model_files_json",
                     "vehicle_classes_json",
                     "roi_mask_json",
                 ):
@@ -227,24 +227,24 @@ class OracleRepository:
                     {"camera_profile_id": profile["camera_profile_id"]},
                 )
                 registered_models = _rows(cursor)
-                if registered_models:
-                    profile["model_files_json"] = [
-                        str(item["filename"]) for item in registered_models
-                    ]
-                    defaults = [
-                        str(item["filename"])
-                        for item in registered_models
-                        if bool(item["is_default"])
-                    ]
-                    if len(defaults) != 1:
-                        raise RuntimeError(
-                            f"Camera profile {profile['profile_code']} must have "
-                            "exactly one active default model"
-                        )
-                    profile["default_model_filename"] = defaults[0]
-                else:
-                    profile["default_model_filename"] = profile["model_files_json"][0]
-        return profiles
+                if not registered_models:
+                    continue
+                profile["model_files"] = [
+                    str(item["filename"]) for item in registered_models
+                ]
+                defaults = [
+                    str(item["filename"])
+                    for item in registered_models
+                    if bool(item["is_default"])
+                ]
+                if len(defaults) != 1:
+                    raise RuntimeError(
+                        f"Camera profile {profile['profile_code']} must have "
+                        "exactly one active default model"
+                    )
+                profile["default_model_filename"] = defaults[0]
+                usable_profiles.append(profile)
+        return usable_profiles
 
     def active_model_filenames(self) -> set[str]:
         with self._connection() as connection, connection.cursor() as cursor:

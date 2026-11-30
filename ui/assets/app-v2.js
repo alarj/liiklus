@@ -64,6 +64,9 @@ const state = {
     viewerId: crypto.randomUUID(),
     paused: false,
     heartbeatTimer: null,
+    pauseAnchorHash: null,
+    history: [],
+    historyIndex: -1,
   },
 };
 const elements = {};
@@ -106,8 +109,15 @@ function bindEvents() {
   elements.profileSelect.addEventListener("change", () => handleProfileChange());
   elements.modelSelect.addEventListener("change", () => { clearResults(); clearMessage(elements.requestMessage); });
   elements.candidateButton.addEventListener("click", () => openCandidateDialog("analysis"));
-  elements.liveCandidateButton.addEventListener("click", () => openCandidateDialog("live"));
+  elements.liveHistoryButton.addEventListener("click", openLiveHistory);
+  elements.closeLiveHistoryButton.addEventListener("click", closeLiveHistory);
+  elements.liveHistoryPreviousButton.addEventListener("click", () => moveLiveHistory(-1));
+  elements.liveHistoryNextButton.addEventListener("click", () => moveLiveHistory(1));
+  elements.liveHistoryDownloadButton.addEventListener("click", downloadLiveHistoryImage);
+  elements.liveHistoryCandidateButton.addEventListener("click", () => openCandidateDialog("live"));
+  elements.liveHistoryDialog.addEventListener("cancel", (event) => { event.preventDefault(); closeLiveHistory(); });
   elements.cancelCandidateButton.addEventListener("click", () => elements.candidateDialog.close());
+  elements.candidateDialog.addEventListener("close", restoreLiveHistoryAfterCandidate);
   elements.candidateForm.addEventListener("submit", saveCandidate);
   elements.cancelEditCandidateButton.addEventListener("click", closeEditCandidateDialog);
   elements.editCandidateForm.addEventListener("submit", updateCandidateDetails);
@@ -334,10 +344,36 @@ function liveSelectedProfile() {
   return (state.user?.camera_profiles || []).find((profile) => profile.code === elements.liveProfileSelect.value) || null;
 }
 
+function updateLiveFrameTitles(profile = liveSelectedProfile()) {
+  const profileName = profile?.name?.trim();
+  elements["live-result-title"].textContent = profileName
+    ? translate("live.result_title_with_profile", { profile: profileName })
+    : translate("live.result_title");
+  elements["live-history-title"].textContent = profileName
+    ? translate("live.history.title_with_profile", { profile: profileName })
+    : translate("live.history.title");
+}
+
+function liveHistoryLimit() {
+  const value = Number(state.user?.live_viewer_history_frames);
+  return Number.isInteger(value) && value > 0 ? value : 10;
+}
+
+function resetLiveHistory() {
+  state.live.history = [];
+  state.live.historyIndex = -1;
+  state.live.pauseAnchorHash = null;
+  if (elements.liveHistoryDialog?.open) elements.liveHistoryDialog.close();
+  elements.liveHistoryAnnotatedImage?.removeAttribute("src");
+  clearMessage(elements.liveHistoryMessage);
+}
+
 function handleLiveProfileChange() {
   stopLiveMonitoring(false);
   stopLiveHeartbeat();
   const profile = liveSelectedProfile();
+  updateLiveFrameTitles(profile);
+  resetLiveHistory();
   state.live.lastHash = null;
   state.live.result = null;
   state.live.paused = false;
@@ -392,11 +428,16 @@ function startLiveMonitoring() {
   if (!liveSelectedProfile() || state.live.running || !validLiveInterval()) return;
   stopLiveTimers();
   stopLiveHeartbeat();
+  resetLiveHistory();
   state.live.viewerId = crypto.randomUUID();
+  state.live.lastHash = null;
+  state.live.result = null;
   state.live.paused = false;
   state.liveCandidateTarget = null;
   state.live.running = true;
   state.live.generation += 1;
+  elements.liveAnnotatedImage.removeAttribute("src");
+  elements.liveResultCard.classList.add("hidden");
   updateLiveButtons();
   refreshLiveFrame();
 }
@@ -451,18 +492,20 @@ async function pauseLiveFrame() {
     });
     if (state.live.running || state.live.result?.image_sha256 !== imageHash) return;
     state.live.paused = true;
+    state.live.pauseAnchorHash = imageHash;
     updateLiveButtons();
     const heartbeatSeconds = Number(pause.heartbeat_seconds || state.user?.live_pause_heartbeat_seconds || 60);
     state.live.heartbeatTimer = setInterval(() => renewLivePause(profileCode, imageHash), heartbeatSeconds * 1000);
   } catch (error) {
     state.live.paused = false;
+    state.live.pauseAnchorHash = null;
     updateLiveButtons();
     showMessage(elements.liveMessage, error.message, true);
   }
 }
 
 async function renewLivePause(profileCode, imageHash) {
-  if (!state.live.paused || state.live.running || state.live.result?.image_sha256 !== imageHash) return;
+  if (!state.live.paused || state.live.running || state.live.pauseAnchorHash !== imageHash) return;
   try {
     await apiRequest(`/camera-profiles/${encodeURIComponent(profileCode)}/live-viewers/${encodeURIComponent(state.live.viewerId)}/heartbeat`, {
       method: "POST",
@@ -472,6 +515,8 @@ async function renewLivePause(profileCode, imageHash) {
   } catch (error) {
     stopLiveHeartbeat();
     state.live.paused = false;
+    state.live.pauseAnchorHash = null;
+    closeLiveHistory();
     updateLiveButtons();
     showMessage(elements.liveMessage, error.message, true);
   }
@@ -540,10 +585,10 @@ async function renderLiveFrame(result, profile, generation) {
   if (generation !== state.live.generation) return;
   state.live.lastHash = result.image_sha256;
   state.live.result = result;
+  appendLiveHistory(result);
   state.live.paused = false;
+  state.live.pauseAnchorHash = null;
   state.liveCandidateTarget = null;
-  elements.liveCandidateButton.disabled = false;
-  elements.liveCandidateButton.textContent = translate("live.send_to_training");
   Object.entries(result.counts || {}).forEach(([name, count]) => {
     state.live.sessionCounts[name] = (state.live.sessionCounts[name] || 0) + count;
   });
@@ -558,6 +603,73 @@ async function renderLiveFrame(result, profile, generation) {
   elements.liveCountGrid.append(createCountCard(translate("results.total"), `${result.total} (${state.live.sessionTotal})`, true));
   elements.liveResultCaption.textContent = translate("live.caption", { model: result.model, time: formatDateTime(result.request_received_at) });
   elements.liveResultCard.classList.remove("hidden");
+}
+
+function appendLiveHistory(result) {
+  const existingIndex = state.live.history.findIndex((entry) => entry.result.image_sha256 === result.image_sha256);
+  const existing = existingIndex >= 0 ? state.live.history.splice(existingIndex, 1)[0] : null;
+  state.live.history.push({ result, trainingStatus: existing?.trainingStatus || null });
+  state.live.history = state.live.history.slice(-liveHistoryLimit());
+}
+
+function selectedLiveHistoryEntry() {
+  return state.live.history[state.live.historyIndex] || null;
+}
+
+function openLiveHistory() {
+  if (!state.live.paused || !state.live.history.length) return;
+  state.live.historyIndex = state.live.history.length - 1;
+  clearMessage(elements.liveHistoryMessage);
+  renderLiveHistory();
+  elements.liveHistoryDialog.showModal();
+}
+
+function closeLiveHistory() {
+  if (elements.liveHistoryDialog.open) elements.liveHistoryDialog.close();
+}
+
+function moveLiveHistory(offset) {
+  const nextIndex = state.live.historyIndex + offset;
+  if (nextIndex < 0 || nextIndex >= state.live.history.length) return;
+  state.live.historyIndex = nextIndex;
+  clearMessage(elements.liveHistoryMessage);
+  renderLiveHistory();
+}
+
+function renderLiveHistory() {
+  const entry = selectedLiveHistoryEntry();
+  if (!entry) return;
+  const result = entry.result;
+  const profile = liveSelectedProfile();
+  updateLiveFrameTitles(profile);
+  const itemNumber = state.live.historyIndex + 1;
+  elements.liveHistoryPosition.textContent = `${itemNumber} / ${state.live.history.length}`;
+  elements.liveHistoryPreviousButton.disabled = state.live.historyIndex <= 0;
+  elements.liveHistoryNextButton.disabled = state.live.historyIndex >= state.live.history.length - 1;
+  elements.liveHistoryAnnotatedImage.src = imageDataUrl(result);
+  configureDetectionAreaOverlay(elements.liveHistoryDetectionAreaOverlay, profile, elements.liveDetectionAreaInput.checked);
+  elements.liveHistoryCountGrid.replaceChildren();
+  (profile?.classes || []).forEach((item) => {
+    elements.liveHistoryCountGrid.append(createCountCard(classLabel(item.code, profile), result.counts?.[item.code] || 0));
+  });
+  elements.liveHistoryCountGrid.append(createCountCard(translate("results.total"), result.total || 0, true));
+  elements.liveHistoryCaption.textContent = translate("live.caption", { model: result.model, time: formatDateTime(result.request_received_at) });
+  const saved = entry.trainingStatus === "sent" || entry.trainingStatus === "already";
+  elements.liveHistorySavedStatus.classList.toggle("hidden", !saved);
+  elements.liveHistorySavedStatus.textContent = translate(entry.trainingStatus === "already" ? "live.history.already" : "live.history.sent");
+  elements.liveHistoryCandidateButton.classList.toggle("hidden", !isAdmin());
+  elements.liveHistoryCandidateButton.disabled = saved;
+  elements.liveHistoryCandidateButton.textContent = translate(saved ? (entry.trainingStatus === "already" ? "live.history.already" : "live.history.sent") : "live.send_to_training");
+}
+
+function restoreLiveHistoryAfterCandidate() {
+  if (state.candidateSource !== "live" || !elements.liveHistoryDialog.open) return;
+  elements.liveHistoryDialog.inert = false;
+  elements.liveHistoryDialog.removeAttribute("aria-hidden");
+  renderLiveHistory();
+  if (!elements.liveHistoryCandidateButton.disabled && !elements.liveHistoryCandidateButton.classList.contains("hidden")) {
+    elements.liveHistoryCandidateButton.focus();
+  }
 }
 
 function scheduleNextLiveFrame() {
@@ -589,7 +701,7 @@ function updateLiveButtons() {
   elements.liveStartButton.textContent = translate(state.live.running ? "live.stop" : "live.start");
   elements.liveStartButton.disabled = state.live.running ? false : !available || !validLiveInterval() || state.live.busy;
   elements.liveRefreshButton.disabled = !available || state.live.busy;
-  elements.liveCandidateButton.classList.toggle("hidden", !isAdmin() || !state.live.paused || !state.live.result);
+  elements.liveHistoryButton.classList.toggle("hidden", !state.live.paused || !state.live.history.length);
 }
 
 function preventInvalidLiveIntervalKey(event) {
@@ -621,6 +733,9 @@ function setLiveStatus(key, success = false) {
 
 function updateLiveDetectionAreaOverlay() {
   configureDetectionAreaOverlay(elements.liveDetectionAreaOverlay, liveSelectedProfile(), elements.liveDetectionAreaInput.checked);
+  if (elements.liveHistoryDialog.open) {
+    configureDetectionAreaOverlay(elements.liveHistoryDetectionAreaOverlay, liveSelectedProfile(), elements.liveDetectionAreaInput.checked);
+  }
 }
 
 async function showLogin() {
@@ -676,7 +791,7 @@ function configureRoleAccess() {
   elements.trainingTab.classList.toggle("hidden", !admin);
   elements.settingsTab.classList.toggle("hidden", !admin);
   elements.candidateButton.classList.toggle("hidden", !admin);
-  if (!admin) elements.liveCandidateButton.classList.add("hidden");
+  elements.liveHistoryCandidateButton.classList.toggle("hidden", !admin);
 }
 
 async function logout() {
@@ -879,17 +994,26 @@ function openCandidateDialog(source) {
   elements.candidateForm.reset();
   clearMessage(elements.candidateMessage);
   if (source === "live") {
-    if (!state.live.paused || !state.live.result?.image_sha256) return;
+    const entry = selectedLiveHistoryEntry();
+    if (!isAdmin() || !state.live.paused || !entry || entry.trainingStatus) return;
+    const result = entry.result;
     state.liveCandidateTarget = {
       viewer_id: state.live.viewerId,
-      profile: state.live.result.profile.code,
-      image_sha256: state.live.result.image_sha256,
-      model: state.live.result.model,
-      cross_class_dedup: state.live.result.cross_class_dedup,
-      cross_class_iou_threshold: state.live.result.cross_class_iou_threshold,
+      profile: result.profile.code,
+      image_sha256: result.image_sha256,
+      model: result.model,
+      cross_class_dedup: result.cross_class_dedup,
+      cross_class_iou_threshold: result.cross_class_iou_threshold,
     };
+    elements.liveHistoryDialog.inert = true;
+    elements.liveHistoryDialog.setAttribute("aria-hidden", "true");
   }
-  elements.candidateDialog.showModal();
+  try {
+    elements.candidateDialog.showModal();
+  } catch (error) {
+    restoreLiveHistoryAfterCandidate();
+    throw error;
+  }
 }
 
 async function saveCandidate(event) {
@@ -906,12 +1030,21 @@ async function saveCandidate(event) {
     if (body.cross_class_iou_threshold == null) delete body.cross_class_iou_threshold;
     try {
       await apiRequest("/training-pool/live-frame", { method: "POST", body: JSON.stringify(body) });
+      const entry = state.live.history.find((item) => item.result.image_sha256 === body.image_sha256);
+      if (entry) entry.trainingStatus = "sent";
       elements.candidateDialog.close(); elements.candidateForm.reset();
-      elements.liveCandidateButton.disabled = true;
-      elements.liveCandidateButton.textContent = translate("candidate.already");
-      showMessage(elements.liveMessage, translate("live.training_saved"));
+      showMessage(elements.liveHistoryMessage, translate("live.training_saved"));
       refreshTrainingCount();
-    } catch (error) { showMessage(elements.liveMessage, error.message, true); }
+    } catch (error) {
+      if (error.status === 409 && error.message === "Image is already a training candidate") {
+        const entry = state.live.history.find((item) => item.result.image_sha256 === body.image_sha256);
+        if (entry) entry.trainingStatus = "already";
+        elements.candidateDialog.close(); elements.candidateForm.reset();
+        showMessage(elements.liveHistoryMessage, translate("live.history.already"));
+      } else {
+        showMessage(elements.candidateMessage, error.message, true);
+      }
+    }
     return;
   }
   const body = new FormData(); body.append("file", state.selectedFile, state.selectedFile.name); body.append("reason", reason); body.append("tags", JSON.stringify(selectedTags)); body.append("profile", elements.profileSelect.value); body.append("model", elements.modelSelect.value);
@@ -1369,16 +1502,30 @@ async function downloadAnnotatedImage() {
   const result = state.results.length === 1 ? state.results[0] : null;
   if (!result || !state.selectedFile) return;
   try {
-    const image = await loadImage(imageDataUrl(result));
-    const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
-    const context = canvas.getContext("2d"); context.drawImage(image, 0, 0);
     const profile = resultProfile(result);
-    if (elements.detectionAreaInput.checked && profileHasDetectionArea(profile)) drawDetectionArea(context, canvas.width, canvas.height, profile.roi_polygon);
-    const mediaType = result.annotated_image.media_type === "image/png" ? "image/png" : "image/jpeg";
-    const extension = mediaType === "image/png" ? ".png" : ".jpg";
-    const blob = await canvasBlob(canvas, mediaType);
-    downloadBlob(blob, `${safeFilename(state.selectedFile.name)}_margend${extension}`);
+    await downloadRenderedResult(result, profile, elements.detectionAreaInput.checked, `${safeFilename(state.selectedFile.name)}_margend`);
   } catch (_) { showMessage(elements.requestMessage, translate("errors.request"), true); }
+}
+async function downloadLiveHistoryImage() {
+  const entry = selectedLiveHistoryEntry();
+  if (!entry) return;
+  try {
+    const result = entry.result;
+    const profile = liveSelectedProfile();
+    const timestamp = localFilenameTimestamp(result.request_received_at);
+    const profilePrefix = safeFilenamePrefix(profile?.name || profile?.code || "live", 15);
+    const filename = `${profilePrefix}_${safeFilename(timestamp)}_margend`;
+    await downloadRenderedResult(result, profile, elements.liveDetectionAreaInput.checked, filename);
+  } catch (_) { showMessage(elements.liveHistoryMessage, translate("errors.request"), true); }
+}
+async function downloadRenderedResult(result, profile, showDetectionArea, filename) {
+  const image = await loadImage(imageDataUrl(result));
+  const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+  const context = canvas.getContext("2d"); context.drawImage(image, 0, 0);
+  if (showDetectionArea && profileHasDetectionArea(profile)) drawDetectionArea(context, canvas.width, canvas.height, profile.roi_polygon);
+  const mediaType = result.annotated_image.media_type === "image/png" ? "image/png" : "image/jpeg";
+  const extension = mediaType === "image/png" ? ".png" : ".jpg";
+  downloadBlob(await canvasBlob(canvas, mediaType), `${filename}${extension}`);
 }
 function loadImage(src) { return new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = reject; image.src = src; }); }
 function canvasBlob(canvas, mediaType) { return new Promise((resolve, reject) => canvas.toBlob((blob) => { if (blob) resolve(blob); else reject(new Error(translate("errors.request"))); }, mediaType, 0.95)); }
@@ -1426,9 +1573,27 @@ function classLabel(name, profile = selectedProfile()) {
 }
 function formatNumber(value, digits) { return new Intl.NumberFormat("et-EE", { maximumFractionDigits: digits }).format(value); }
 function formatDateTime(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat("et-EE", { dateStyle: "medium", timeStyle: "medium" }).format(date); }
+function localFilenameTimestamp(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "kaader";
+  const part = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${part(date.getMonth() + 1)}-${part(date.getDate())}_${part(date.getHours())}-${part(date.getMinutes())}-${part(date.getSeconds())}`;
+}
 function formatBytes(bytes) { return bytes < 1024 * 1024 ? `${formatNumber(bytes / 1024, 1)} KiB` : `${formatNumber(bytes / (1024 * 1024), 1)} MiB`; }
 function round2(value) { return Math.round((value + Number.EPSILON) * 100) / 100; }
 function safeFilename(value) { return value.replace(/\.[^.]+$/, "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-") || "download"; }
+function safeFilenamePrefix(value, maxLength) {
+  const cleaned = String(value)
+    .normalize("NFKC")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength)
+    .trim()
+    .replace(/[. -]+$/g, "")
+    .replace(/\s+/g, "_");
+  return cleaned || "live";
+}
 function escapeHtml(value) { const div = document.createElement("div"); div.textContent = String(value); return div.innerHTML; }
 function showMessage(element, message, error = false) { element.textContent = message; element.classList.toggle("error", error); }
 function clearMessage(element) { showMessage(element, "", false); }
