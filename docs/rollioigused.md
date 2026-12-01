@@ -3,7 +3,7 @@
 ## 1. Dokumendi päritolu
 
 Koostaja: AI (OpenAI Codex), kasutaja 27. novembri 2026 kinnitatud
-rollijaotuse alusel.
+rollijaotuse ning 30. novembri 2026 live-view ajaloo otsuste alusel.
 
 ## 2. Sisukord
 
@@ -20,6 +20,7 @@ Rakendus kasutab täpselt kahte rollikoodi: `USER` ja `ADMIN`.
 |---|---:|---:|
 | Pildianalüüs | jah | jah |
 | Kaamerate live-vaade | jah | jah |
+| Peatatud live-view kaadriajaloo vaatamine | jah | jah |
 | Pildi lisamine treeningukandidaadiks | ei | jah |
 | Treeningukandidaatide vaatamine ja haldamine | ei | jah |
 | Treeningupakkide loomine, muutmine ja allalaadimine | ei | jah |
@@ -41,7 +42,8 @@ kuid admini menüüde kuvamiseks peab UI uuesti `/api/auth/me` laadima.
 `USER` suunatakse pärast sisselogimist kohe kaamerate live-vaatesse. Talle
 kuvatakse ainult pildianalüüsi ja live-vaate vahekaardid. Treeningpiltide
 vahekaart ning pildianalüüsi ja live-vaate treeningusse saatmise nupud on
-peidetud.
+peidetud. Peatatud live-view nupp „Eelmised kaadrid“ ja ajaloomodal on talle
+nähtavad, kuid ajaloomodalis ei kuvata nuppu „Saada treeningusse“.
 
 `ADMIN` avab vaikimisi pildianalüüsi vaate ja näeb kõiki olemasolevaid
 funktsioone. UI piirang on kasutusmugavuse jaoks; tegelik õiguskontroll toimub

@@ -171,7 +171,10 @@
       <div id="liveView" class="hidden">
         <section class="card" aria-labelledby="live-title">
           <div class="section-heading">
-            <div><p class="section-kicker" data-i18n="live.kicker"></p><h2 id="live-title" class="visually-hidden" data-i18n="live.title"></h2></div>
+            <div>
+              <p class="live-section-description"><span data-i18n="live.source_intro"></span> <a href="https://ristmikud.tallinn.ee/" target="_blank" rel="noopener noreferrer">https://ristmikud.tallinn.ee/</a> <span data-i18n="live.storage_notice"></span></p>
+              <h2 id="live-title" class="visually-hidden" data-i18n="live.title"></h2>
+            </div>
             <span id="liveStatus" class="status-badge" data-i18n="live.stopped"></span>
           </div>
           <div class="live-controls">
@@ -188,12 +191,12 @@
             <div id="liveDetectionAreaRow" class="detection-area-row hidden"><label class="switch-row detection-area-switch" for="liveDetectionAreaInput"><input id="liveDetectionAreaInput" type="checkbox" checked /><span class="switch-control" aria-hidden="true"></span><span data-i18n="upload.show_detection_area"></span></label></div>
             <div class="primary-actions"><button id="liveStartButton" type="button" data-i18n="live.start"></button><button id="liveRefreshButton" class="secondary-button" type="button" data-i18n="live.refresh"></button></div>
           </div>
-          <div class="live-timing muted"><span><strong data-i18n="live.last_request"></strong> <span id="liveLastRequest">—</span></span><span><strong data-i18n="live.next_request"></strong> <span id="liveNextRequest">—</span></span></div>
+          <div class="live-timing muted"><span><strong data-i18n="live.last_request"></strong> <span id="liveLastRequest">—</span></span><span><strong data-i18n="live.next_request"></strong> <span id="liveNextRequest">—</span></span><span><strong data-i18n="live.average_api_response"></strong> <span id="liveAverageApiResponse">—</span></span></div>
           <div id="liveMessage" class="message" role="status" aria-live="polite"></div>
         </section>
 
         <section id="liveResultCard" class="card hidden" aria-labelledby="live-result-title">
-          <div class="section-heading"><div><p class="section-kicker" data-i18n="results.kicker"></p><h2 id="live-result-title" data-i18n="live.result_title"></h2></div><button id="liveCandidateButton" class="secondary-button hidden" type="button" data-i18n="live.send_to_training"></button></div>
+          <div class="section-heading"><div><p class="section-kicker" data-i18n="results.kicker"></p><h2 id="live-result-title" class="live-section-description" data-i18n="live.result_title"></h2></div><button id="liveHistoryButton" class="secondary-button hidden" type="button" data-i18n="live.history.open"></button></div>
           <div id="liveCountGrid" class="count-grid" data-i18n-aria-label="results.counts_aria"></div>
           <figure class="result-figure">
             <div class="preview-frame result-image-frame"><div class="result-image-visual"><img id="liveAnnotatedImage" alt="" data-i18n-alt="results.image_alt" /><svg id="liveDetectionAreaOverlay" class="detection-area-overlay hidden" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><path class="detection-area-shade" fill-rule="evenodd"></path><polygon class="detection-area-boundary"></polygon></svg></div></div>
@@ -252,6 +255,33 @@
 
       <footer class="site-footer" data-i18n="app.footer"></footer>
     </main>
+
+    <dialog id="liveHistoryDialog" class="json-dialog live-history-dialog" aria-labelledby="live-history-title">
+      <div class="dialog-heading">
+        <div><p class="section-kicker" data-i18n="live.history.kicker"></p><h2 id="live-history-title" class="live-section-description" data-i18n="live.history.title"></h2></div>
+        <button id="closeLiveHistoryButton" class="secondary-button" type="button" data-i18n="common.close"></button>
+      </div>
+      <div class="live-history-navigation">
+        <button id="liveHistoryPreviousButton" class="secondary-button" type="button" data-i18n-aria-label="live.history.previous" data-i18n-title="live.history.previous">←</button>
+        <strong id="liveHistoryPosition">—</strong>
+        <button id="liveHistoryNextButton" class="secondary-button" type="button" data-i18n-aria-label="live.history.next" data-i18n-title="live.history.next">→</button>
+        <span id="liveHistorySavedStatus" class="status-badge hidden"></span>
+      </div>
+      <div id="liveHistoryCountGrid" class="count-grid" data-i18n-aria-label="results.counts_aria"></div>
+      <figure class="result-figure">
+        <div class="preview-frame result-image-frame"><div class="result-image-visual"><img id="liveHistoryAnnotatedImage" alt="" data-i18n-alt="results.image_alt" /><svg id="liveHistoryDetectionAreaOverlay" class="detection-area-overlay hidden" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><path class="detection-area-shade" fill-rule="evenodd"></path><polygon class="detection-area-boundary"></polygon></svg></div></div>
+        <figcaption id="liveHistoryCaption" class="muted"></figcaption>
+      </figure>
+      <div id="liveHistoryMessage" class="message" role="status" aria-live="polite"></div>
+      <div class="dialog-actions">
+        <button id="liveHistoryDownloadButton" class="icon-button secondary-button" type="button" data-i18n-aria-label="results.download_image" data-i18n-title="results.download_image">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M5 19h14" />
+          </svg>
+        </button>
+        <button id="liveHistoryCandidateButton" class="hidden" type="button" data-i18n="live.send_to_training"></button>
+      </div>
+    </dialog>
 
     <dialog id="candidateDialog" class="json-dialog" aria-labelledby="candidate-title">
       <form id="candidateForm">

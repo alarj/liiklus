@@ -56,6 +56,8 @@ body {
 .site-header { padding: 8px 4px 12px; }
 .site-header h1 { margin: 0 0 5px; font-size: clamp(24px, 3vw, 30px); line-height: 1.12; }
 .lead { max-width: 960px; margin: 0; color: var(--funo-muted); font-size: 16px; line-height: 1.35; }
+.live-section-description { margin: 0; color: var(--funo-muted); font-size: 16px; font-weight: 400; line-height: 1.35; }
+.live-section-description a { color: inherit; }
 
 .card {
   margin-bottom: 10px;
@@ -148,6 +150,7 @@ select { min-height: 40px; }
 .live-dedup-controls .cross-class-threshold-field { flex: 0 0 76px; }
 .live-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 10px; }
 .live-toolbar .detection-area-row { margin-top: 0; }
+.live-toolbar .primary-actions { margin-left: auto; }
 .live-timing { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 10px; font-size: 13px; }
 .profile-field { flex: 0 0 190px; }
 .confidence-field { flex: 0 0 155px; }
@@ -283,6 +286,13 @@ fieldset { margin: 14px 0; border: 1px solid var(--funo-line); border-radius: 8p
   color: var(--funo-ink);
 }
 .json-dialog::backdrop { background: rgb(15 23 42 / 65%); }
+.live-history-dialog { width: min(1100px, calc(100vw - 32px)); }
+.live-history-navigation { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 14px 0; }
+.live-history-navigation button { min-width: 48px; }
+.live-history-navigation .status-badge { margin-left: 8px; }
+.live-history-dialog .result-image-frame { max-height: calc(100dvh - 330px); }
+.live-history-dialog .result-image-visual > img { max-height: calc(100dvh - 330px); }
+.live-history-dialog > .dialog-actions { justify-content: flex-end; margin-top: 14px; }
 .candidate-download-dialog { width: min(620px, calc(100vw - 32px)); }
 .candidate-download-dialog .muted { margin: 12px 0 16px; }
 .confirmation-dialog { width: min(520px, calc(100vw - 32px)); }
@@ -355,6 +365,7 @@ fieldset { margin: 14px 0; border: 1px solid var(--funo-line); border-radius: 8p
   .result-actions { flex-direction: column; }
   .result-actions button { width: 100%; }
   .json-dialog { width: calc(100vw - 24px); padding: 16px; }
+  .live-history-navigation { flex-wrap: wrap; }
   .dialog-heading { flex-direction: column; }
   .dialog-actions { width: 100%; }
   .dialog-actions .secondary-button { flex: 1 1 auto; }

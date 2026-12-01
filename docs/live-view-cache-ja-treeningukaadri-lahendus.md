@@ -1,12 +1,12 @@
-# Live-view tuvastuscache ja treeningukaadri säilitamine
+# Live-view cache ja kaadriajalugu
 
 ## 1. Dokumendi päritolu
 
 Dokumendi koostas OpenAI Codex 27. novembril 2026 kasutajaga peetud
 lahendusarutelu, projekti olemasoleva live-view teostuse ning
-`kaamerate-live-view-teostusplaan.md` põhjal. Dokument kirjeldab kokkulepitud
-lahendust; selle koostamisel ei muudeta rakenduse koodi, andmebaasi ega
-käituskeskkonda.
+`kaamerate-live-view-teostusplaan.md` põhjal. Dokumenti täiendati 30. novembril
+2026 vaatajapõhise kaadriajaloo otsustega. Dokument kirjeldab kinnitatud
+lahendust.
 
 ## 2. Sisukord
 
@@ -16,7 +16,7 @@ käituskeskkonda.
 - [6. Lahenduse ülevaade](#6-lahenduse-ülevaade)
 - [7. Jagatud tuvastustulemuste cache](#7-jagatud-tuvastustulemuste-cache)
 - [8. Puhaste originaalkaadrite hoidla](#8-puhaste-originaalkaadrite-hoidla)
-- [9. Vaatajapõhine kahe kaadri puhver](#9-vaatajapõhine-kahe-kaadri-puhver)
+- [9. Vaatajapõhine kaadriajalugu](#9-vaatajapõhine-kaadriajalugu)
 - [10. Lease ja brauseri kadumise tuvastamine](#10-lease-ja-brauseri-kadumise-tuvastamine)
 - [11. Seire peatamine](#11-seire-peatamine)
 - [12. Live-kaadri saatmine treeningusse](#12-live-kaadri-saatmine-treeningusse)
@@ -57,14 +57,13 @@ salvestada sama kaadri puhas, kastideta originaalpilt. Brauser ei tohi pilti
 backendile tagasi saata. Treeningusse saatmisel edastab brauser kaadri räsi ja
 metaandmed; backend leiab räsi järgi varem allalaaditud puhta originaali.
 
-Treeninguks huvipakkuva kaadri märkamisel võib kasutaja seire peatada hetkel,
-mil üks järgmine live-päring on juba pooleli. Samal ajal võivad teised brauserid
-sama profiili edasi jälgida. Seetõttu ei piisa profiili kohta kahest viimasest
-kaadrist: kiirema või jätkava vaataja päringud lükkaksid aeglasema või pausile
-pandud vaataja ekraanil oleva originaali ühispuhvrist välja.
+Treeninguks huvipakkuv kaader võib kiire voo korral jääda märkamata. Seetõttu
+peab kasutaja saama seire peatada ja sirvida sama brauserivahekaardi viimaseid
+kaadreid. Ühe vaataja polling ei tohi muuta teise vaataja ajalugu.
 
-Backend peab säilitama iga live-vaate kaks viimast kuvatud puhast kaadrit nii,
-et ühe vaataja polling ei eemaldaks teise vaataja ekraanil olevat kaadrit.
+Kaadriajalugu on ajutine. Puhtad originaalid säilivad ainult serveri
+operatiivmälus lease'iga piiratud aja. Pilt salvestatakse püsivalt alles siis,
+kui administraator kinnitab selle kasutamise süsteemi treenimisel.
 
 ## 4. Eesmärk ja ulatus
 
@@ -73,9 +72,9 @@ Lahendus lisab olemasolevale live-kihile:
 - jagatud tuvastustulemuste cache'i;
 - sama cache-võtme samaaegseid päringuid koondava single-flight-loogika;
 - räsi järgi deduplikeeritud puhaste originaalkaadrite mäluhoidla;
-- iga brauseri vahekaardi ehk live-vaate kahe kaadri puhvri;
+- iga brauserivahekaardi konfigureeritava kaadriajaloo;
 - lease'i ja heartbeat'i põhise koristuse;
-- pausil kuvatava kaadri fikseerimise;
+- pausil kogu kogutud ajaloo fikseerimise;
 - live-kaadri treeningkandidaadiks salvestamise.
 
 Lahendus ei muuda üldise `POST /api/detect/image` tuvastus-API vastutust.
@@ -120,8 +119,7 @@ vaate heartbeat.
 6. valmis tulemuse korral kasutatakse seda ilma tuvastus-API päringuta;
 7. poolelioleva sama võtme korral oodatakse olemasolevat single-flight-tööd;
 8. cache-miss'i korral käivitab üks päring tuvastus-API;
-9. enne vastuse saatmist seob backend puhta kaadri vaataja kahe kaadri
-   puhvriga;
+9. enne vastuse saatmist seob backend puhta kaadri vaataja ajalooga;
 10. sama tuvastustulemus saadetakse eraldi igale seda vajavale brauserile.
 
 Brauseritele vastuste saatmine jääb vaatajapõhiseks. Jagatakse kriitilist
@@ -225,38 +223,36 @@ Originaalkaadri eluiga ei võrdu tuvastustulemuse lühikese TTL-iga. Puhas pilt
 säilib seni, kuni vähemalt üks järgmistest tingimustest kehtib:
 
 - pilt kuulub üldisesse lühikesse hot-cache'i perioodi;
-- aktiivse vaataja kahe kaadri puhver viitab sellele;
+- aktiivse vaataja kaadriajalugu viitab sellele;
 - pausil oleva vaataja lease viitab sellele;
 - käimasolev treeningusse salvestamine kasutab seda.
 
-## 9. Vaatajapõhine kahe kaadri puhver
+## 9. Vaatajapõhine kaadriajalugu
 
-Kahe kaadri puhver ei ole ainult profiilipõhine. Puhvri võti on:
+Kaadriajalugu on brauserivahekaardi ja seirekäivituse, mitte kasutajaülene.
+Serveripoolne võti sisaldab autentitud kasutajat, kaameraprofiili ja
+`viewer_id` väärtust.
 
-```text
-(camera_profile_id, viewer_id)
+Ajaloo ulatus tuleb keskkonnaseadest:
+
+```dotenv
+LIVE_VIEWER_HISTORY_FRAMES=10
 ```
 
-Iga vaataja puhver sisaldab maksimaalselt kahe viimase sellele vaatajale
-edukalt kuvatud puhta kaadri räsi. Kaader seotakse vaatajaga enne vastuse
-brauserile saatmist. Nii on serveris vastav puhas originaal juba alles hetkel,
-mil brauser pildi ekraanile kuvab.
+Väärtus on positiivne täisarv ja vaikeväärtus on 10. Backend edastab väärtuse
+UI konfiguratsioonis; frontend ei dubleeri seda konstandina.
 
-Kui A peatab seire kaadril X ja B jätkab sama profiili pollimist, muudab B
-ainult enda puhvrit. B uued kaadrid ei eemalda X-i, sest A puhver viitab sellele
-endiselt.
+Brauser hoiab kuni selle arvuni tuvastustulemusi koos annotatsioonipildi ja
+metaandmetega. Aktiivse vaataja serveripuhver hoiab ühe poolelioleva vastuse
+turvavaru ehk kuni `LIVE_VIEWER_HISTORY_FRAMES + 1` puhta kaadri räsiviidet.
+Sama räsi ei lisata ajalukku teist korda.
 
-Näide:
+Kui kogutud on vähem kaadreid kui seadistatud maksimum, sisaldab ajalugu ainult
+tegelikult kogutud kaadreid. Sama JPEG-i baidid on serveri operatiivmälus ühes
+eksemplaris ka siis, kui neile viitab mitu vaatajat.
 
-```text
-A puhver: [W, X]  ← A peatub kaadril X
-B puhver: [Y, Z]  ← B jätkab
-
-ühine puhaste piltide hoidla: W, X, Y, Z
-```
-
-Kui mitu vaatajat näevad sama kaadrit X, on hoidlas üks X JPEG ning mitu
-räsiviidet.
+Ajalugu ei säili lehe uuesti laadimisel, vahekaardi sulgemisel, profiili
+vahetamisel ega uue seire käivitamisel.
 
 ## 10. Lease ja brauseri kadumise tuvastamine
 
@@ -279,13 +275,18 @@ aegub. Seejärel:
 
 ## 11. Seire peatamine
 
-Seire peatamisel fikseerib UI ekraanil oleva `image_sha256` ja saadab backendile
-vaataja pausioleku. Backend kontrollib, et vastav räsi kuulub selle vaataja
-puhvrisse, ning jätab ekraanil oleva puhta kaadri lease'i alla.
+Seire peatamisel saadab UI ekraanil oleva räsi pausiankruna backendile. Backend
+kontrollib ankru kuulumist vaataja puhvrisse, eemaldab ankrust uuema
+poolelioleva vastuse kaadri ning jätab lease'i alla kuni
+`LIVE_VIEWER_HISTORY_FRAMES` kaadrit, mis lõpevad ankruga.
 
 Pausil ei tehta kaamera- ega tuvastuspäringuid. UI saadab ainult kerge
 heartbeat'i, mis pikendab pausil oleva vaataja lease'i. Heartbeat ei sisalda
 pilti ega käivita tuvastusmudelit.
+
+Heartbeat jätkub ajaloo- ja treeningumodali kasutamise ajal. See kasutab
+peatamisel fikseeritud `pauseAnchorHash` väärtust; ajaloos valitud kaadri
+vahetamine ei muuda pausiankrut.
 
 Pausi heartbeat'i intervall tuleb keskkonnaseadest
 `LIVE_PAUSE_HEARTBEAT_SECONDS`; esialgne väärtus on 60 sekundit. Pausi lease
@@ -297,26 +298,35 @@ lease jätab varu brauseri taustavahekaardi taimerite aeglustamiseks ja üksikut
 heartbeat'ide hilinemiseks. Kui pausil vahekaart suletakse, heartbeat lõpeb
 ning server koristab vaataja ja tema viited hiljemalt lease'i aegumisel.
 
-Pausile minnes võib vaataja varasema kaadri viite vabastada ja alles jätta
-ainult ekraanil oleva kaadri. See vähendab mälu kasutust ega halvenda
-treeningusse saatmise kasutusjuhtu.
+Enne pausi alanud, kuid pärast pausi lõppenud live-päring ei tohi pausil oleva
+vaataja ajalugu muuta.
 
 ## 12. Live-kaadri saatmine treeningusse
 
 ### 12.1. UI reegel
 
-Nupp **„Saada treeningusse“** on live-vaates nähtav ainult siis, kui:
+Nupp **„Eelmised kaadrid“** on nähtav kõigile autentitud kasutajatele ainult
+peatatud seire ja olemasoleva ajaloo korral. See avab modali uusimal kaadril.
+Positsioon kuvatakse kujul `N / N`, kus teine arv on tegelikult kogutud
+kaadrite arv. Näiteks kuue kaadri korral avaneb modal seisus `6 / 6`.
 
-- seire on peatatud;
-- ekraanil on vähemalt üks edukalt analüüsitud kaader;
-- selle kaadri `image_sha256` on olemas.
+Vanimal kaadril on vasak nool keelatud, uusimal parem nool keelatud ning ühe
+kaadri korral on mõlemad keelatud. Ajaloo kerimine ei tee API-päringut ega
+muuda sessiooniloendureid.
 
-Nupp kasutab täpselt ekraanil oleva kaadri räsi. Teise brauseri uuemad kaadrid
-ega backendis olev profiili uusim kaader ei muuda valikut.
+Nupp **„Saada treeningusse“** on ajaloomodalis nähtav ainult
+administraatorile. Nupp fikseerib valitud kaadri räsi ja seaded ning avab
+olemasoleva põhjuste ja siltide treeningumodali.
 
-Nupp avab sama põhjuste ja siltide dialoogi, mida kasutab ühe pildi
-analüüsivaade. Dialoogi avamisel fikseeritakse sihtprofiil ja pildiräsi, et
-hilisem UI olekumuutus ei muudaks salvestatavat kaadrit.
+Treeningumodali all olev ajaloomodal jääb nähtavaks, kuid on täielikult
+mitteaktiivne: sinna ei saa viia fookust, selle juhtelemendid ei reageeri ning
+klaviatuur ja taustaklõps mõjutavad ainult pealmist modali. Tühistamisel või
+edukal salvestamisel suletakse ainult treeningumodal. Ajaloomodal aktiveerub
+uuesti sama kaadri ja positsiooniga.
+
+Eduka salvestamise järel märgitakse ajalookirje „Saadetud treeningusse“ ja
+selle treeningunupp keelatakse. Teised kaadrid jäävad valitavaks. Sama profiili
+ja räsi duplikaadikonflikti korral märgitakse kaader „Juba treeningus“.
 
 ### 12.2. Backendi töö
 
@@ -335,7 +345,7 @@ treeningusse saatmisel.
 
 Backend:
 
-1. kontrollib kasutajasessiooni ja CSRF-kaitset;
+1. kontrollib kasutajasessiooni, CSRF-kaitset ja administraatoriõigust;
 2. leiab profiili ja räsi järgi puhta kaadri;
 3. kontrollib, et kaader on endiselt vaataja lease'i all;
 4. kasutab olemasolevat treeningkandidaadi loomise äriloogikat;
@@ -345,9 +355,9 @@ Backend:
 8. tagastab loodud kandidaadi metaandmed.
 
 Live-tuvastuse kastidega JPEG-i ei salvestata treeningpildiks. Brauserist ei
-saadeta tuvastuskaste tagasi serverisse. Vajadusel teeb treeningkandidaadi
-loomine ühe eraldi inferentsi olemasoleva treeninglävendi järgi; see on
-kasutaja teadliku treeningutoimingu kulu, mitte live-seire korduv kulu.
+saadeta tuvastuskaste tagasi serverisse. Live-kaadriajalugu säilib ainult
+piiratud aja serveri operatiivmälus. Puhas originaal kirjutatakse kettale ja
+metaandmed andmebaasi ainult administraatori kinnitatud treeningusse saatmisel.
 
 ## 13. Cache'ide koristusreeglid
 
@@ -394,6 +404,11 @@ Cache'i ja viidete muudatused peavad olema lukuga kaitstud. Kallis
 tuvastusmudeli töö ei tohi toimuda globaalse cache-luku all; lukk kaitseb ainult
 oleku lugemist ja muutmist.
 
+Koondatud kaamerapäringu timeout, HTTP-viga või vigane pilt tagastatakse sama
+veana kõigile ootajatele. Viga ei muuda profiili uusimat räsi, vaataja ajalugu,
+brauseri `previous_hash` väärtust, pilti ega loendureid. Järgmine poll võib
+uuesti proovida.
+
 ## 15. API-lepingu täiendused
 
 Teostuses kasutatakse järgmisi otspunkte.
@@ -410,10 +425,11 @@ GET /api/camera-profiles/{profile_code}/live-frame
 
 ### 15.2. Paus ja heartbeat
 
-Pausioperatsioon seob vaataja ekraanil oleva räsi pausilease'iga. Eraldi kerge
-heartbeat pikendab lease'i ilma kaamerat või tuvastus-API-t kutsumata. Backend
-annab UI-le konfiguratsioonina heartbeat'i intervalli, et brauser ei dubleeriks
-keskkonnaseadet kõvakodeeritud väärtusena.
+Pausioperatsioon kasutab ekraanil oleva räsi pausiankruna, eemaldab ankrust
+uuemad poolelioleva vastuse kaadrid ja seob ankruga lõppeva ajaloo
+pausilease'iga. Eraldi kerge heartbeat pikendab lease'i ilma kaamerat või
+tuvastus-API-t kutsumata. Backend annab UI-le konfiguratsioonina heartbeat'i
+intervalli ja ajaloo ulatuse.
 
 ```http
 POST /api/camera-profiles/{profile_code}/live-viewers/{viewer_id}/pause
@@ -429,10 +445,9 @@ vajaliku eelmärgistuse konfiguratsiooni. Pildi baite päringus ei ole.
 POST /api/training-pool/live-frame
 ```
 
-Pausile fikseeritud vaataja lease'i ei tohi muuta aktiivseks ükski enne pausi
+Pausile fikseeritud vaataja lease'i ega ajalugu ei tohi muuta ükski enne pausi
 alanud, kuid pärast pausi lõppenud live-frame päring. Iga uus seirekäivitus saab
-uue `viewer_id`; nii jääb eelmise pausiseansi täpne kaader lease'i lõpuni
-üheselt seotuks.
+uue `viewer_id`.
 
 Kõik operatsioonid kasutavad olemasolevat autentimist. Oleku muutvad päringud
 kasutavad olemasolevat CSRF-kaitset. `viewer_id` ei asenda autentimist.
@@ -440,15 +455,22 @@ kasutavad olemasolevat CSRF-kaitset. `viewer_id` ei asenda autentimist.
 ## 16. Kasutajaliidese käitumine
 
 - Iga live-vaate brauserivahekaart loob mälus juhusliku `viewer_id`.
-- `viewer_id` püsib sama kuni vahekaardi laadimise lõpuni.
+- Iga uus seirekäivitus saab uue `viewer_id` ja tühja ajaloo.
 - Aktiivne live-päring uuendab lease'i.
-- Seire peatamine fikseerib ekraanil oleva profiili ja pildiräsi.
+- Seire peatamine fikseerib pausiankruga lõppeva tegelikult kogutud ajaloo.
 - Pausil vaade saadab iga 60 sekundi järel kerget heartbeat'i ning iga edukas
   heartbeat pikendab viieminutilist pausi lease'i.
-- „Saada treeningusse“ kuvatakse ainult pausil ja olemasoleva kaadri korral.
+- Heartbeat jätkub ajaloo- ja treeningumodali kasutamise ajal.
+- „Eelmised kaadrid“ kuvatakse kõigile autentitud kasutajatele ainult pausil ja
+  olemasoleva ajaloo korral.
+- Ajaloomodali „Saada treeningusse“ kuvatakse ainult administraatorile.
+- Pealmise modali avamisel on kõik alumised modalid mitteaktiivsed. Edukas
+  salvestamine sulgeb ainult treeningumodali ja taasaktiveerib ajaloomodali.
+- Edukalt salvestatud kaader märgitakse saadetuks ja selle treeningunupp
+  keelatakse.
 - Seire jätkamisel lõpetatakse pausi heartbeat ning tavapärane polling jätkab
   lease'i uuendamist.
-- Lehe sulgemisel ei eeldata edukat lõpetamispäringut.
+- Lehe uuesti laadimisel või sulgemisel ajalugu ei säili.
 
 ## 17. Mälu piiramine
 
@@ -456,22 +478,21 @@ TTL-i ja lease'ide kõrval kasutatakse konfigureeritavat cache'i maksimaalse
 mahu piirangut. Kokkulepitud esialgsed keskkonnaseaded on:
 
 ```dotenv
-LIVE_CACHE_MAX_MB=128
+LIVE_CACHE_MAX_MB=512
 LIVE_HOT_CACHE_TTL_SECONDS=15
 LIVE_PAUSE_HEARTBEAT_SECONDS=60
 LIVE_PAUSE_LEASE_SECONDS=300
+LIVE_VIEWER_HISTORY_FRAMES=10
 ```
 
-Cache'i mälupiirangu algväärtus on 128 MB. Väärtus ei ole rakenduskoodi sisse
-kirjutatud ning selle võib serveri mäluvaru korral tõsta näiteks 256 MB-ni.
+Cache'i mälupiirangu algväärtus on 512 MB. `LIVE_CACHE_MAX_MB` on kõva piir.
 Hot-cache'i 15-sekundiline TTL on tuvastustulemuste viimase kaadri
 varukoristus ning viideteta puhta originaali lühike säilitusaeg. Pausi
 heartbeat on 60 sekundit ja pausi lease 300 sekundit.
 
-Teostamisel lisatakse kõik neli seadet `.env.example` faili koos ühikute ja
-vaikekäitumise kirjeldusega. UI jaoks vajalik heartbeat'i intervall edastatakse
-serveri konfiguratsioonivastuses; seda ei kirjutata JavaScripti eraldi
-konstandina.
+Kõik seaded lisatakse `.env.example` faili. UI jaoks vajalik heartbeat'i
+intervall ja ajaloo ulatus edastatakse serveri konfiguratsioonivastuses; neid
+ei kirjutata JavaScripti eraldi konstantidena.
 
 Piirang arvestab tegelikult cache'is hoitavaid baite, vähemalt puhaste piltide,
 kastidega Base64-piltide ja tuvastustulemuste JSON-i mahtu. Piirangut ei
@@ -484,9 +505,17 @@ Koristusjärjekord on:
 3. aegunud vaatajate viited;
 4. aktiivse lease'iga kaadreid ei eemaldata tavapärase LRU tõttu.
 
-Üks vaataja hoiab aktiivses olekus maksimaalselt kahte räsiviidet ja pausil
-üht fikseeritud räsiviidet. Sama JPEG-i jagavad vaatajad ei suurenda pildi
-baidimahu kasutust vaatajate arvuga võrdeliselt.
+Üks aktiivne vaataja hoiab maksimaalselt `LIVE_VIEWER_HISTORY_FRAMES + 1`
+räsiviidet ja pausil vaataja maksimaalselt `LIVE_VIEWER_HISTORY_FRAMES`
+räsiviidet. Sama JPEG-i jagavad vaatajad ei suurenda pildi baidimahu kasutust
+vaatajate arvuga võrdeliselt.
+
+Aktiivse lease'iga viiteid ei eemaldata ega ajalugu vaikselt lühendata. Kui
+uut unikaalset kaadrit ei saa pärast aegunud tulemuste ja viideteta kirjete
+koristamist mahutada, tagastab live-frame `503 Live frame cache is full`.
+Brauser jätab viimase eduka pildi, räsi, ajaloo ja loendurid muutmata. Juba
+cache'is olevale JPEG-ile uue viite lisamine on lubatud, sest see ei lisa
+pildibaite.
 
 Rakendus peab piirama ka ühe pildi maksimaalset lubatud suurust olemasoleva
 üleslaadimispiirangu põhimõttel. Cache'i täitumine ei tohi põhjustada kogu
@@ -499,11 +528,15 @@ backend konkreetse veateate, et kaader ei ole enam saadaval. UI jätab seire
 peatatuks ja võimaldab kasutajal seiret jätkata ning valida uue kaadri.
 
 Kui sama profiili ja räsi treeningkandidaat on juba aktiivselt olemas,
-rakendatakse olemasolevat duplikaadikontrolli ning tagastatakse konflikt.
+rakendatakse olemasolevat duplikaadikontrolli, tagastatakse konflikt ja UI
+märgib ajalookirje „Juba treeningus“.
 
 Tuvastus-API vea korral ei asendata brauseris viimast edukat kaadrit ega
 salvestata vigast cache-kirjet. Teised sama single-flight-tööd oodanud päringud
 saavad sama ebaõnnestumise.
+
+Koondatud kaamerapäringu või cache'i täitumise viga ei muuda serveri ega
+brauseri viimast edukat live-olekut.
 
 ## 19. Mitme protsessi piirang
 
@@ -518,32 +551,25 @@ protsessile. Seda keerukust ei lisata enne, kui käitusmudel seda nõuab.
 
 ## 20. Kinnitatud reeglite kokkuvõte
 
-- Kriitiline ressurss on tuvastusmudeliga API, mitte kaamera JPEG-i laadimine.
-- Sama profiili, pildiräsi ja tuvastusseadete korral tehakse üks inferents.
-- Single-flight väldib samaaegsete cache-miss'ide dubleerimist.
-- Sama profiili samaaegsed välised kaamerapäringud kasutavad ühist
-  pooleliolevat allalaadimist; lõpetatud kaamerapildile eraldi 1–2-sekundilist
-  cache'i esialgu ei lisata.
-- Pollimisintervall ei kuulu tuvastustulemuse cache-võtmesse.
-- Tuvastustulemuste põhikoristusreegel on „uus kaader asendab eelmise“.
-- `LIVE_HOT_CACHE_TTL_SECONDS=15` on ainult viimase kaadri varukoristus ja
-  viideteta puhta originaali lühike hot-cache periood.
-- Puhas originaal ja tuvastustulemus on eri elutsükliga cache-kirjed.
+- Sama profiili, räsi ja seadekomplekti kohta tehakse üks inferents.
 - Puhas JPEG deduplikeeritakse profiili ja SHA-256 räsi järgi.
-- Igal live-vaatel on oma kahe kaadri räsipuhver.
-- Ühe vaataja polling ei eemalda teise vaataja ekraanil olevat kaadrit.
-- Kaader seotakse vaatajaga enne vastuse brauserile saatmist.
-- Aktiivne polling uuendab vaataja lease'i; pausil saadetakse heartbeat iga 60
-  sekundi järel ning pausi lease on 300 sekundit.
-- Brauseri sulgemisteatele ei loodeta; puuduv heartbeat põhjustab lease'i
-  aegumise ja koristuse.
-- „Saada treeningusse“ on nähtav ainult peatatud seire ja olemasoleva kaadri
-  korral.
-- Treeningusse saadetakse profiil, räsi ja metaandmed, mitte pildi baidid.
-- Treeningkandidaadina salvestatakse puhas, kastideta originaal.
-- Cache'i mälukasutusel on lisaks TTL-idele keskkonnaseade
-  `LIVE_CACHE_MAX_MB`; algväärtus on 128 MB ja seda saab vajaduse korral tõsta,
-  näiteks 256 MB-ni.
-- Kõik cache'i, heartbeat'i ja lease'i algväärtused tulevad `.env` failist ning
-  on dokumenteeritud `.env.example` failis.
+- Ajalugu on brauserivahekaardi ja seirekäivituse põhine; selle ulatus tuleb
+  `.env` muutujast `LIVE_VIEWER_HISTORY_FRAMES` ja vaikeväärtus on 10.
+- Backend hoiab aktiivselt kuni `N + 1` ja pausil kuni `N` puhast originaali
+  piiratud aja serveri operatiivmälus; brauser hoiab kuni `N`
+  annotatsioonitulemust.
+- Paus säilitab kogu tegelikult kogutud ajaloo lease'i all. Aegunud lease
+  vabastab serveri mälus olevad viited.
+- Heartbeat jätkub modalite kasutamise ajal ja on seotud pausiankruga.
+- `LIVE_CACHE_MAX_MB` on kõva piir; täitumisel lükatakse uus kaader tagasi ja
+  senist ajalugu ei lühendata.
+- „Eelmised kaadrid“ on kättesaadav kõigile autentitud kasutajatele;
+  „Saada treeningusse“ ja salvestus-API ainult administraatorile.
+- Pealmise modali ajal on kõik alumised modalid mitteaktiivsed. Edukas
+  salvestamine sulgeb ainult treeningumodali ja märgib valitud kaadri saadetuks.
+- Live-kaadreid ei salvestata püsivalt. Puhas originaal kirjutatakse kettale
+  ja metaandmed andmebaasi ainult administraatori kinnitatud treeningusse
+  saatmisel.
+- Cache'i mahupiir, TTL-id, heartbeat, lease ja ajaloo ulatus tulevad `.env`
+  failist ning dokumenteeritakse `.env.example` failis.
 

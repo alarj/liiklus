@@ -4,9 +4,9 @@
 
 Dokumendi koostas OpenAI Codex 27. novembril 2026 kasutaja kirjeldatud
 reaalajas kaameravaate ülesande, projekti olemasoleva koodi ja dokumentatsiooni
-ning `cam217` kaamera tegeliku HTTP-vastuse kontrolli põhjal. Dokument kirjeldab
-kinnitatud teostuslahendust; selle koostamisel ei muudetud rakenduse koodi,
-andmebaasi ega käituskeskkonda.
+ning `cam217` kaamera tegeliku HTTP-vastuse kontrolli põhjal. Dokumenti
+täiendati 30. novembril 2026 vaatajapõhise kaadriajaloo otsustega. Dokument
+kirjeldab kinnitatud teostuslahendust.
 
 ## 2. Sisukord
 
@@ -109,7 +109,8 @@ Brauser:
 - kuvab muutunud kaadri `annotated_image` pildi automaatselt;
 - kuvab või peidab ROI SVG-kihi ilma uue API-päringuta;
 - uuendab hetke- ja sessiooniloendureid;
-- hoiab mälus ainult viimast edukat kaadrit ja sessiooni summasid.
+- hoiab brauserimälus `.env`-is määratud arvu viimaseid edukalt kuvatud
+  tuvastustulemusi ja sessiooni summasid.
 
 ## 6. Andmemudeli muudatus
 
@@ -307,17 +308,16 @@ Kui välise pildi räsi ei muutu, ei käivitata tuvastust üksnes seadete muutmi
 tõttu. Ekraanil olev kaader ja selle tulemused jäävad samaks kuni järgmise
 muutunud pildi eduka töötlemiseni.
 
-Brauser hoiab mälus ainult:
+Brauser hoiab viimase edukalt kuvatud lähtepildi räsi, sessiooni
+koondloendureid ning kuni `LIVE_VIEWER_HISTORY_FRAMES` viimast
+tuvastustulemust koos annotatsioonipildiga. Sama ulatusega puhtad originaalid
+säilivad ajutiselt serveri operatiivmälus; aktiivse poolelioleva vastuse jaoks
+võib server hoida üht lisakaadrit. Täpne elutsükkel on kirjeldatud
+failis [`live-view-cache-ja-treeningukaadri-lahendus.md`](live-view-cache-ja-treeningukaadri-lahendus.md).
 
-- viimase edukalt kuvatud lähtepildi räsi;
-- hetkel kuvatavat annotatsioonipilti;
-- selle kaadri tuvastusvastust;
-- sessiooni koondloendureid.
-
-Vana kaader jääb nähtavale seni, kuni uus muutunud pilt on edukalt alla
-laaditud, tuvastatud ja brauserisse vastu võetud. Seejärel asendatakse pilt ja
-kaadri JSON ühe tervikuna ning vana kaadri andmetele viitavad mälureferentsid
-eemaldatakse. Kaadrite ajalugu ei säilitata.
+Vana kaader jääb põhivaates nähtavale seni, kuni uus muutunud pilt on edukalt
+töödeldud. Ajalugu on ühe brauserivahekaardi ja seirekäivituse põhine ning
+säilib ainult lease'iga piiratud aja. Lehe uuesti laadimisel ajalugu kaob.
 
 ## 13. Kasutajaliides
 
@@ -337,7 +337,10 @@ Uuele vahekaardile lisatakse:
 - viimase eduka analüüsi aeg;
 - järgmise päringuni jäänud sekundid;
 - kastidega tulemuspilt ja ROI SVG-overlay;
-- hetke- ja sessiooniloendurid.
+- hetke- ja sessiooniloendurid;
+- peatatud seire korral kõigile autentitud kasutajatele nupp „Eelmised
+  kaadrid“ ja tegelikult kogutud kaadrite ajaloomodal;
+- ajaloomodalis administraatorile nupp „Saada treeningusse“.
 
 Intervalliväli lubab sisestada ainult positiivseid täisarve alates väärtusest
 `1`; kümnendkohad, märgiga ja eksponentkujul väärtused lükatakse UI-s tagasi.
@@ -433,8 +436,9 @@ arusaadavaks live-frame API veaks.
 Olemasolev analüüsivaade jääb kasutama `POST /api/detect/image` otspunkti ja
 serveris genereeritud annotatsioonipilti. Selle kolme lävendi võrdlus,
 üleslaaditud pildi treeningukandidaadid ja SVG-põhine ROI kuvamine jäävad
-funktsionaalselt muutmata. Live-vaade saab lisaks pausil oleva puhta kaadri
-räsi järgi treeningukandidaadiks saata.
+funktsionaalselt muutmata. Iga autentitud kasutaja saab sirvida peatatud
+vaataja kaadriajalugu. Administraator saab valitud puhta kaadri räsi järgi
+treeningukandidaadiks saata.
 
 Live-vaade kasutab eraldi DOM-elemente ja eraldi JavaScripti olekut. Analüüsi-
 ja live-vaade jagavad:
@@ -475,6 +479,18 @@ Teostuse kontroll hõlmab vähemalt järgmisi juhtumeid:
 - uued seaded rakenduvad esimesele järgmisele muutunud kaadrile;
 - vana kaader jääb nähtavale kuni uue kaadri eduka töötlemiseni;
 - sessioonisumma suureneb ainult eduka muutunud kaadri järel;
+- ajaloo ulatus tuleb `LIVE_VIEWER_HISTORY_FRAMES` seadest ning modal näitab
+  ainult tegelikult kogutud kaadreid;
+- paus säilitab kogu vaataja ajaloo piiratud ajaks serveri operatiivmälus;
+- `USER` saab ajalugu vaadata, kuid ainult `ADMIN` saab valitud kaadri
+  treeningusse saata;
+- pealmine treeningumodal muudab ajaloomodali mitteaktiivseks ja edukas
+  salvestamine sulgeb ainult treeningumodali;
+- heartbeat jätkub ajaloo- ja treeningumodali kasutamise ajal;
+- edukalt salvestatud kaader märgitakse ajaloomodalis saadetuks;
+- kaamera-, tuvastus- või cache'i täitumise viga ei muuda viimast edukat
+  live-olekut;
+- live-kaadrit ei kirjutata kettale enne kinnitatud treeningusse saatmist;
 - profiili vahetamine peatab tsükli ja nullib sessiooni;
 - aeglane päring ei tekita kattuvaid tsükleid;
 - olemasolev analüüsi- ja treeninguvaade töötavad muutmata kujul.
@@ -498,7 +514,10 @@ eraldi loata.
 8. Lisada live-vaate taimer, räsi olek, seadete hetkeseis ja automaatne
    annotatsioonipildi kuvamine.
 9. Lisada live-vaate hetke- ja sessiooniloendurid.
-10. Lisada tõlked ning responsiivne kujundus.
-11. Uuendada README, andmemudeli kirjeldus ja testiplaan.
-12. Rakendada migratsioon ja käivitada kokkulepitud kontrollid ainult pärast
+10. Lisada `.env`-iga juhitav vaatajapõhine kaadriajalugu ja pausilease.
+11. Lisada ajaloomodal, modali fookuselukk ja administraatori
+    treeningutoiming.
+12. Lisada tõlked ning responsiivne kujundus.
+13. Uuendada README, andmemudeli kirjeldus ja testiplaan.
+14. Rakendada migratsioon ja käivitada kokkulepitud kontrollid ainult pärast
     kasutaja vastavaid lubasid.

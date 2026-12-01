@@ -111,22 +111,27 @@ nginx-liidestuse ja avalike HTTP-vastuste kontrollid.
     järgmisele muutunud kaadrile ning ühise ROI SVG-loogika kohest näitamist ja
     peitmist.
 
-12. **Jagatud live-cache ja treeningukaader.** Kontrollida, et kaks sama
+12. **Jagatud live-cache, kaadriajalugu ja treeningukaader.** Kontrollida, et kaks sama
     profiili, pildiräsi ja seadekomplekti samaaegset päringut põhjustavad ainult
-    ühe tuvastusväljakutse. Kontrollida, et ühe vaataja pausile pandud puhas
-    kaader jääb alles ka siis, kui teine vaataja saab vähemalt kaks uuemat
-    kaadrit. Kontrollida pausi- ja heartbeat-lease'i valideerimist ning seda, et
-    live-kaadri treeninguotsing annab salvestusloogikale puhta originaalpildi,
-    mitte kastidega Base64-pildi. UI lepingus kontrollida `viewer_id`,
-    pollimisintervalli, ainult pausil nähtavat „Saada treeningusse“ nuppu ja
-    pildita treeningupäringut. Eraldi regressioonitest kontrollib, et enne pausi
-    alanud ja pärast pausi lõpetanud live-päring ei kirjuta pausile fikseeritud
-    kaadrit üle.
+    ühe tuvastusväljakutse. Kontrollida `.env`-ist tulevat ajaloo ulatust,
+    tegelikult kogutud kaadrite arvu, räsiviidete piiramist ja seda, et ühe
+    vaataja polling ei muuda teise ajalugu. Aktiivse vaataja `N + 1` turvavaru
+    peab lahendama pausi ja poolelioleva vastuse võistlustingimuse. Paus peab
+    säilitama kogu ajaloo lease'i all ning hiline päring ei tohi seda muuta.
+    Treeninguotsing peab andma salvestusloogikale valitud puhta originaali,
+    mitte kastidega Base64-pildi. UI lepingus kontrollida ajaloomodali nooli,
+    loendurit, modali fookuselukku, modalite ajal jätkuvat heartbeat'i, pildita
+    treeningupäringut ning seda, et edukas salvestamine sulgeb ainult
+    treeningumodali ja märgib valitud kaadri saadetuks. Kontrollida ka kõva
+    mälupiiri `503` vastust ning kaamera- ja tuvastusvea korral muutumatut
+    serveri ja brauseri olekut. UI lepingus kontrollida ka ajaloomodali
+    märgistatud pildi kliendipoolset allalaadimist, tuvastusala lüliti
+    arvestamist ning live-vaate pealkirju ja kaameraallika viidet.
 
 13. **Rolliõigused.** Kontrollida, et `USER` saab treeningu API-otspunktidelt
     HTTP 403 vastuse ning `ADMIN` säilitab olemasoleva ligipääsu. UI lepingus
-    kontrollida, et `USER` avab live-vaate ning treeninguvahekaart ja mõlemad
-    treeningusse saatmise nupud on talle peidetud.
+    kontrollida, et `USER` saab avada live-vaate ajaloomodali, kuid
+    treeninguvahekaart ja mõlemad treeningusse saatmise nupud on talle peidetud.
 
 14. **Live-intervalli sisend.** Kontrollida, et intervalliväli aktsepteerib
     ainult positiivseid täisarve alates väärtusest `1` ning tõrjub väärtused
@@ -186,6 +191,20 @@ Pärast loa saamist märgitakse iga kontrolli juurde kuupäev, kasutatud sisend,
 tulemus ja võimalik kõrvalekalle. Pärispilte Git-i ega andmebaasi ei lisata.
 
 ## 8. Käivitatud kontrollid
+
+### 30. november 2026 — live-vaate kaadriajalugu
+
+- Pythoni ja `ui/assets/app-v2.js` süntaksikontrollid läbisid veatult.
+- Värske test-image'iga läbisid kõik 12 sihitud API ja live-cache'i testi
+  kontrolli 0,89 sekundiga. Testid katsid muu hulgas `N + 1` puhvrit,
+  pausiankrut, kõva mälupiiri, paralleelpäringuid ja puhta mälukaadri
+  treeningusse saatmist.
+- Kõik kaheksa UI lepingutesti läbisid kontrolli 0,05 sekundiga. Kontrolliti
+  ka ajaloomodali elemente, tõlke-JSON-i ja alumise modali `inert`-olekut.
+- Testid kasutasid fake-repository't ja ajutisi faile. Oracle'iga ei ühendutud
+  ning päris treeningpilte ei loodud.
+- Testiväljundis oli kaks mittekriitilist Starlette'i
+  deprekatsioonihoiatust. Käsitsi brauserikontrolli ei tehtud.
 
 ### 28. november 2026 — treeningpiltide allalaadimisnimede esimene sihtkäivitus
 

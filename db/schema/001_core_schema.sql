@@ -39,7 +39,6 @@ CREATE TABLE camera_profiles (
     is_default NUMBER(1) DEFAULT 0 NOT NULL,
     source_image_url VARCHAR2(2000 CHAR),
     capture_interval_seconds NUMBER(10),
-    model_files_json JSON NOT NULL,
     vehicle_classes_json JSON NOT NULL,
     roi_mask_json JSON,
     default_confidence NUMBER(4,3) DEFAULT 0.45 NOT NULL,
@@ -72,12 +71,11 @@ CREATE UNIQUE INDEX camera_profiles_active_default_uq
 
 INSERT INTO camera_profiles (
     profile_code, profile_version, profile_name, sort_order, is_default,
-    source_image_url, model_files_json, vehicle_classes_json, roi_mask_json,
+    source_image_url, vehicle_classes_json, roi_mask_json,
     default_confidence
 ) VALUES (
     'parnu-mnt-karja', 1, 'Pärnu mnt - Karja', 10, 1,
     NULL,
-    JSON('["best v3.onnx","best v2.onnx","best.onnx"]'),
     JSON('[{"model_index":0,"code":"bus","name":"Buss"},{"model_index":1,"code":"car","name":"Auto"},{"model_index":2,"code":"tram","name":"Tramm"}]'),
     NULL,
     0.45
@@ -86,12 +84,11 @@ INSERT INTO camera_profiles (
 
 INSERT INTO camera_profiles (
     profile_code, profile_version, profile_name, sort_order, is_default,
-    source_image_url, model_files_json, vehicle_classes_json, roi_mask_json,
+    source_image_url, vehicle_classes_json, roi_mask_json,
     default_confidence
 ) VALUES (
     'cam217', 1, 'Laagna tee / Mustakivi', 20, 0,
     NULL,
-    JSON('["cam217 v2.onnx"]'),
     JSON('[{"model_index":0,"code":"bus","name":"Buss"},{"model_index":1,"code":"car","name":"Auto"},{"model_index":2,"code":"van-truck","name":"Kaubik/veok"}]'),
     JSON('{"type":"polygon","fill_rgb":[114,114,114],"normalized_points":[[0.032,0.105],[0.098,0.068],[0.558,0.258],[0.922,0.562],[0.875,0.992],[0.232,0.985]]}'),
     0.45
