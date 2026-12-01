@@ -100,6 +100,7 @@ def test_live_history_modal_contract() -> None:
     assert 'id="liveHistoryAnnotatedImage"' in html
     assert 'id="liveHistoryDownloadButton"' in html
     assert 'id="liveHistorySavedStatus"' in html
+    assert 'id="liveAverageApiResponse"' in html
     assert "state.live.history = state.live.history.slice(-liveHistoryLimit())" in javascript
     assert "state.live.pauseAnchorHash = imageHash" in javascript
     assert "state.live.pauseAnchorHash !== imageHash" in javascript
@@ -111,6 +112,8 @@ def test_live_history_modal_contract() -> None:
     assert "downloadRenderedResult(result, profile, elements.liveDetectionAreaInput.checked, filename)" in javascript
     assert 'safeFilenamePrefix(profile?.name || profile?.code || "live", 15)' in javascript
     assert "localFilenameTimestamp(result.request_received_at)" in javascript
+    assert "recordLiveProcessingDuration(result)" in javascript
+    assert "Math.round(state.live.processingDurationTotalMs / state.live.processingDurationCount)" in javascript
 
 
 def test_live_view_headings_and_camera_source_contract() -> None:

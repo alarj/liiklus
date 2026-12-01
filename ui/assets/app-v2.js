@@ -59,6 +59,8 @@ const state = {
     result: null,
     sessionCounts: {},
     sessionTotal: 0,
+    processingDurationTotalMs: 0,
+    processingDurationCount: 0,
     generation: 0,
     controller: null,
     viewerId: crypto.randomUUID(),
@@ -146,6 +148,7 @@ function bindEvents() {
   elements.restartApiButton.addEventListener("click", restartApi);
   elements.trainingProfileSelect.addEventListener("change", handleTrainingProfileChange);
   elements.liveProfileSelect.addEventListener("change", handleLiveProfileChange);
+  elements.liveModelSelect.addEventListener("change", resetLiveProcessingAverage);
   elements.liveIntervalInput.addEventListener("keydown", preventInvalidLiveIntervalKey);
   elements.liveIntervalInput.addEventListener("input", normalizeLiveIntervalInput);
   elements.liveCrossClassDedupInput.addEventListener("change", updateLiveCrossClassControls);
@@ -368,12 +371,27 @@ function resetLiveHistory() {
   clearMessage(elements.liveHistoryMessage);
 }
 
+function resetLiveProcessingAverage() {
+  state.live.processingDurationTotalMs = 0;
+  state.live.processingDurationCount = 0;
+  elements.liveAverageApiResponse.textContent = "—";
+}
+
+function recordLiveProcessingDuration(result) {
+  const duration = Number(result?.processing_duration_ms);
+  if (!Number.isFinite(duration) || duration < 0 || result.model !== elements.liveModelSelect.value) return;
+  state.live.processingDurationTotalMs += duration;
+  state.live.processingDurationCount += 1;
+  elements.liveAverageApiResponse.textContent = `${Math.round(state.live.processingDurationTotalMs / state.live.processingDurationCount)} ms`;
+}
+
 function handleLiveProfileChange() {
   stopLiveMonitoring(false);
   stopLiveHeartbeat();
   const profile = liveSelectedProfile();
   updateLiveFrameTitles(profile);
   resetLiveHistory();
+  resetLiveProcessingAverage();
   state.live.lastHash = null;
   state.live.result = null;
   state.live.paused = false;
@@ -429,6 +447,7 @@ function startLiveMonitoring() {
   stopLiveTimers();
   stopLiveHeartbeat();
   resetLiveHistory();
+  resetLiveProcessingAverage();
   state.live.viewerId = crypto.randomUUID();
   state.live.lastHash = null;
   state.live.result = null;
@@ -556,6 +575,7 @@ async function refreshLiveFrame() {
     if (result === null) {
       setLiveStatus("live.unchanged");
     } else {
+      recordLiveProcessingDuration(result);
       await renderLiveFrame(result, profile, generation);
       if (generation !== state.live.generation) return;
       setLiveStatus("live.ready", true);
